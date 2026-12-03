@@ -72,8 +72,15 @@ func TestDataCommands(t *testing.T) {
 	}
 	root := t.TempDir()
 	srcRoot, dstRoot := filepath.Join(root, "src"), filepath.Join(root, "dst")
+	// A sudo that always refuses: the commands run as the test's user even where sudo needs no password (CI
+	// runners), so the files stay the test's own and its temporary folder can be removed.
+	bin := filepath.Join(root, "bin")
+	_ = os.MkdirAll(bin, 0o755)
+	_ = os.WriteFile(filepath.Join(bin, "sudo"), []byte("#!/bin/sh\nexit 1\n"), 0o755)
+	env := append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	run := func(cmd string, stdin []byte) (string, string, error) {
 		c := exec.Command(sh, "-c", cmd)
+		c.Env = env
 		if stdin != nil {
 			c.Stdin = strings.NewReader(string(stdin))
 		}
