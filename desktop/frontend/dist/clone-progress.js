@@ -83,7 +83,7 @@ function resultText(v) {
 }
 
 const STATE_LABEL = { running: 'In progress', done: 'Completed', warning: 'Completed with issues', failed: 'Failed', cancelled: 'Cancelled' };
-const PHASE_LABEL = { images: 'Images', files: 'Config files', networks: 'Networks', containers: 'Containers', verify: 'Health check' };
+const PHASE_LABEL = { images: 'Images', data: 'Files & volumes', files: 'Config files', networks: 'Networks', containers: 'Containers', verify: 'Health check' };
 const STEP_LABEL = { removing: 'Removing the old container…', creating: 'Creating…', starting: 'Starting…' };
 
 function fmtDur(ms) {
@@ -215,6 +215,7 @@ export function progressView(id, { content, foot, actions }) {
       files: () => `${v.files.filter((x) => x.status !== 'pending' && x.status !== 'working').length}/${v.files.length}`,
       networks: () => `${v.networks.filter((x) => x.status !== 'pending' && x.status !== 'working').length}/${v.networks.length}`,
       images: () => `${v.images.filter((x) => x.status !== 'pending' && x.status !== 'working').length}/${v.images.length}`,
+      data: () => `${(v.data || []).filter((x) => x.status !== 'pending' && x.status !== 'working').length}/${(v.data || []).length}`,
       containers: () => `${v.containers.filter((x) => x.status !== 'pending' && x.status !== 'working').length}/${v.containers.length}`,
       verify: () => {
         const c = counts(v);
@@ -226,6 +227,7 @@ export function progressView(id, { content, foot, actions }) {
       files: () => v.files.some((x) => x.status === 'failed'),
       networks: () => v.networks.some((x) => x.status === 'failed'),
       images: () => v.images.some((x) => x.status === 'failed'),
+      data: () => (v.data || []).some((x) => x.status === 'failed'),
       containers: () => v.containers.some((x) => x.status === 'failed'),
       verify: () => v.phase === 'done' && counts(v).attention > 0,
     };
@@ -246,11 +248,13 @@ export function progressView(id, { content, foot, actions }) {
     now.hidden = false;
     let what = '';
     const img = v.images.find((x) => x.status === 'working');
+    const dat = (v.data || []).find((x) => x.status === 'working');
     const c = v.containers.find((x) => x.status === 'working');
     if (v.cancelling) what = 'Cancelling after the current container…';
     else if (v.phase === 'files') what = 'Writing the config files';
     else if (v.phase === 'networks') what = 'Creating the networks';
     else if (v.phase === 'images' && img) what = img.bytes ? `Copying ${img.name} from ${v.source} · ${copyText(img)}` : `Getting ${img.name}`;
+    else if (v.phase === 'data' && dat) what = `Copying ${dat.kind === 'volume' ? `volume ${dat.name}` : dat.name} from ${v.source}${dat.bytes ? ` · ${copyText(dat, 'on the source')}` : ''}`;
     else if (v.phase === 'containers' && c) what = `${c.name}: ${(STEP_LABEL[c.step] || 'preparing…').toLowerCase()}`;
     else if (v.phase === 'verify') what = 'Checking that the started containers keep running';
     else what = 'Working…';
@@ -259,32 +263,37 @@ export function progressView(id, { content, foot, actions }) {
 
   // Copy speed per image, from the byte counts of the last events.
   const speed = new Map(); // image name -> { bytes, t, rate }
-  function copyText(x) {
+  function copyText(x, sizeLabel = 'image') {
     const s = speed.get(x.name);
     const now = Date.now();
     if (!s || x.bytes < s.bytes) speed.set(x.name, { bytes: x.bytes, t: now, rate: 0 });
     else if (now - s.t >= 1000) speed.set(x.name, { bytes: x.bytes, t: now, rate: (x.bytes - s.bytes) / ((now - s.t) / 1000) });
     const rate = speed.get(x.name).rate;
-    return `${fmtBytes(x.bytes)} sent${rate ? ` · ${fmtBytes(rate)}/s` : ''}${x.size ? ` · image ${fmtBytes(x.size)}` : ''}`;
+    return `${fmtBytes(x.bytes)} sent${rate ? ` · ${fmtBytes(rate)}/s` : ''}${x.size ? ` · ${sizeLabel} ${fmtBytes(x.size)}` : ''}`;
   }
 
   const openGroups = new Set();
   function renderOthers() {
-    const groups = [['Images', v.images], ['Networks', v.networks], ['Config files', v.files]].filter(([, l]) => l.length);
+    const groups = [['Images', v.images], ['Files & volumes', v.data || []], ['Networks', v.networks], ['Config files', v.files]].filter(([, l]) => l.length);
+    const dataNote = (x) => {
+      if (x.status === 'working') return x.bytes ? copyText(x, 'on the source') : 'reading it…';
+      if (x.status === 'ok') return `copied from ${v.source}${x.bytes ? ` (${fmtBytes(x.bytes)} sent)` : ''}`;
+      return { exists: 'already on the target: left as it is', cancelled: 'cancelled', pending: 'waiting' }[x.status] || '';
+    };
     const imageNote = (x) => {
       if (x.status === 'working') return x.bytes ? copyText(x) : 'getting it…';
       if (x.status === 'ok') return { pull: 'pulled', copy: `copied from ${v.source}${x.bytes ? ` (${fmtBytes(x.bytes)} sent)` : ''}`, local: 'already on the target' }[x.via] || 'ready';
       return { cancelled: 'cancelled', pending: 'waiting', failed: 'not available' }[x.status] || '';
     };
     others.replaceChildren(...groups.map(([label, list]) => {
-      const d = h('details', { class: 'cp-group', open: openGroups.has(label) || (label === 'Images' && v.phase === 'images') },
+      const d = h('details', { class: 'cp-group', open: openGroups.has(label) || (label === 'Images' && v.phase === 'images') || (label === 'Files & volumes' && (v.phase === 'data' || list.some((x) => x.status === 'failed'))) },
         h('summary', {}, label, h('span', { class: 'muted' }, ` ${list.filter((x) => ['ok', 'exists', 'local'].includes(x.status)).length}/${list.length}`),
           list.some((x) => x.status === 'failed') ? h('span', { class: 'cp-group-bad' }, icon('alert'), `${list.filter((x) => x.status === 'failed').length} failed`) : ''),
         h('ul', {}, ...list.map((x) => {
           const tone = x.status === 'working' ? 'busy' : x.status === 'failed' ? 'bad' : x.status === 'pending' || x.status === 'cancelled' ? 'muted' : 'good';
-          const note = label === 'Images' ? imageNote(x) : { exists: 'already there', cancelled: 'cancelled', pending: 'waiting' }[x.status] || '';
+          const note = label === 'Images' ? imageNote(x) : label === 'Files & volumes' ? dataNote(x) : { exists: 'already there', cancelled: 'cancelled', pending: 'waiting' }[x.status] || '';
           return h('li', {}, statusIcon(tone, tone === 'bad' ? 'close' : tone === 'good' ? 'check' : 'clock'),
-            h('span', { class: 'mono' }, x.name), note ? h('span', { class: 'muted' }, note) : '', x.error ? h('span', { class: 'cp-group-err' }, x.error) : '');
+            h('span', { class: 'mono' }, x.kind === 'volume' ? `volume ${x.name}` : x.name), note ? h('span', { class: 'muted' }, note) : '', x.error ? h('span', { class: 'cp-group-err' }, x.error) : '');
         })));
       d.addEventListener('toggle', () => { d.open ? openGroups.add(label) : openGroups.delete(label); });
       return d;
@@ -309,7 +318,7 @@ export function progressView(id, { content, foot, actions }) {
         }, { disabled: v.cancelling })]
       : [
         failed.length ? btn('', 'restart', `Retry ${failed.length} failed`, async () => {
-          const plan = { ...v.plan, specs: v.plan.specs.filter((s) => failed.some((f) => f.name === s.name)), files: [], replace: true, images: v.plan.images || 'auto' };
+          const plan = { ...v.plan, specs: v.plan.specs.filter((s) => failed.some((f) => f.name === s.name)), files: [], data: [], replace: true, images: v.plan.images || 'auto' };
           try {
             const next = await call('CloneStart', v.targetId, plan);
             actions.show(next);

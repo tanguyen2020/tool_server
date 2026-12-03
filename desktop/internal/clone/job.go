@@ -3,18 +3,21 @@ package clone
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-// Item is one step of a job the UI shows a line for: a .env file, a network, an image or a container.
+// Item is one step of a job the UI shows a line for: a copied path or volume, a .env file, a network, an image or a
+// container.
 type Item struct {
 	Name   string `json:"name"`
-	Status string `json:"status"` // pending, working, ok, exists/local (images, networks), skipped, failed, cancelled
-	Step   string `json:"step"`   // containers: removing, creating, starting
-	Error  string `json:"error"`  // the message that explains a failure
+	Status string `json:"status"`         // pending, working, ok, exists/local (data, images, networks), skipped, failed, cancelled
+	Kind   string `json:"kind,omitempty"` // data: path or volume
+	Step   string `json:"step"`           // containers: removing, creating, starting
+	Error  string `json:"error"`          // the message that explains a failure
 	// Containers, after the check that follows the start.
 	Image    string `json:"image,omitempty"`
 	State    string `json:"state,omitempty"` // running, restarting, exited…
@@ -35,7 +38,7 @@ type View struct {
 	TargetID   string   `json:"targetId"`
 	Target     string   `json:"target"`
 	State      string   `json:"state"` // running, done, warning (some failed or not running), failed, cancelled
-	Phase      string   `json:"phase"` // files, networks, pull, containers, verify, done
+	Phase      string   `json:"phase"` // images, data, files, networks, containers, verify, done
 	Phases     []string `json:"phases"`
 	Percent    float64  `json:"percent"`
 	Cancelling bool     `json:"cancelling"`
@@ -46,6 +49,7 @@ type View struct {
 	Files      []Item   `json:"files"`
 	Networks   []Item   `json:"networks"`
 	Images     []Item   `json:"images"`
+	Data       []Item   `json:"data"` // mounted paths and volumes copied from the source
 	Containers []Item   `json:"containers"`
 	Now        string   `json:"now"` // the last line of output, for a live hint
 	Error      string   `json:"error"`
@@ -67,11 +71,15 @@ type Job struct {
 func NewJob(id string, p Plan, targetID, target, tag string, onChange func()) *Job {
 	now := time.Now().UnixMilli()
 	v := View{ID: id, Source: p.Source, TargetID: targetID, Target: target, State: "running", Started: now, PhaseAt: now,
-		VerifyWait: verifyWait, Plan: p, Files: []Item{}, Networks: []Item{}, Images: []Item{}, Containers: []Item{}}
-	// The plan is kept to retry failed containers; the file contents (secrets) are not needed for that.
-	v.Plan.Files = nil
+		VerifyWait: verifyWait, Plan: p, Files: []Item{}, Networks: []Item{}, Images: []Item{}, Data: []Item{}, Containers: []Item{}}
+	// The plan is kept to retry failed containers; the file contents (secrets) are not needed for that, and the
+	// data is already there by then.
+	v.Plan.Files, v.Plan.Data = nil, nil
 	for _, f := range p.Files {
 		v.Files = append(v.Files, Item{Name: f.Path, Status: "pending"})
+	}
+	for _, d := range PlanData(p) {
+		v.Data = append(v.Data, Item{Name: d.Name, Kind: d.Kind, Status: "pending"})
 	}
 	for _, n := range PlanNetworks(p) {
 		v.Networks = append(v.Networks, Item{Name: n.Name, Status: "pending"})
@@ -85,7 +93,7 @@ func NewJob(id string, p Plan, targetID, target, tag string, onChange func()) *J
 	for _, ph := range []struct {
 		name string
 		n    int
-	}{{"images", len(v.Images)}, {"files", len(v.Files)}, {"networks", len(v.Networks)}, {"containers", 1}, {"verify", 1}} {
+	}{{"images", len(v.Images)}, {"data", len(v.Data)}, {"files", len(v.Files)}, {"networks", len(v.Networks)}, {"containers", 1}, {"verify", 1}} {
 		if ph.n > 0 {
 			v.Phases = append(v.Phases, ph.name)
 		}
@@ -273,7 +281,7 @@ func (j *Job) Finish(err error) {
 			ok++
 		}
 	}
-	for _, f := range slices2(v.Files, v.Networks) {
+	for _, f := range slices.Concat(v.Data, v.Files, v.Networks) {
 		if f.Status == "failed" {
 			bad++
 		}
@@ -288,8 +296,6 @@ func (j *Job) Finish(err error) {
 	}
 }
 
-func slices2(a, b []Item) []Item { return append(append([]Item{}, a...), b...) }
-
 // View returns a copy of the state, with the progress computed.
 func (j *Job) View() View {
 	j.mu.Lock()
@@ -298,8 +304,9 @@ func (j *Job) View() View {
 	v.Files = append([]Item{}, v.Files...)
 	v.Networks = append([]Item{}, v.Networks...)
 	v.Images = append([]Item{}, v.Images...)
+	v.Data = append([]Item{}, v.Data...)
 	v.Containers = append([]Item{}, v.Containers...)
-	// Containers weigh the most; pulls are slow too. The check after the start is the last few percent.
+	// Containers weigh the most; pulls and copies are slow too. The check after the start is the last few percent.
 	finished := func(l []Item) float64 {
 		n := 0.0
 		for _, it := range l {
@@ -309,8 +316,8 @@ func (j *Job) View() View {
 		}
 		return n
 	}
-	total := float64(len(v.Files)+len(v.Networks)) + 2*float64(len(v.Images)) + 4*float64(len(v.Containers))
-	done := finished(v.Files) + finished(v.Networks) + 2*finished(v.Images) + 4*finished(v.Containers)
+	total := float64(len(v.Files)+len(v.Networks)) + 2*float64(len(v.Images)+len(v.Data)) + 4*float64(len(v.Containers))
+	done := finished(v.Files) + finished(v.Networks) + 2*(finished(v.Images)+finished(v.Data)) + 4*finished(v.Containers)
 	v.Percent = 95 * done / max(total, 1)
 	switch {
 	case v.Phase == "verify":
@@ -321,7 +328,7 @@ func (j *Job) View() View {
 	return v
 }
 
-// Log returns the output of one item ("c:2", "pull:0", "file:0", "net:1") or of the whole job ("all").
+// Log returns the output of one item ("c:2", "img:0", "data:1", "file:0", "net:1") or of the whole job ("all").
 func (j *Job) Log(key string) string {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -388,7 +395,7 @@ func (j *Job) ImageLog(i int, line string) {
 func (j *Job) CancelPending() {
 	j.mu.Lock()
 	j.v.State, j.v.Cancelling = "cancelled", false
-	for _, l := range [][]Item{j.v.Images, j.v.Files, j.v.Networks, j.v.Containers} {
+	for _, l := range [][]Item{j.v.Images, j.v.Data, j.v.Files, j.v.Networks, j.v.Containers} {
 		for i := range l {
 			if l[i].Status == "pending" || l[i].Status == "working" {
 				l[i].Status = "cancelled"
@@ -419,6 +426,71 @@ func (j *Job) ImagesFailed() []string {
 	defer j.mu.Unlock()
 	var out []string
 	for _, it := range j.v.Images {
+		if it.Status == "failed" {
+			out = append(out, it.Name)
+		}
+	}
+	return out
+}
+
+// ------------------------------------------------------------------ data (copied by the app, not the script)
+
+// Data updates the i-th copied path or volume: status working/ok/exists/failed/cancelled, a message for a failure.
+func (j *Job) Data(i int, status, msg string) {
+	j.mu.Lock()
+	if i >= 0 && i < len(j.v.Data) {
+		it := &j.v.Data[i]
+		now := time.Now().UnixMilli()
+		if status == "working" && it.Started == 0 {
+			it.Started = now
+		}
+		if status != "working" {
+			it.Ended = now
+		}
+		it.Status = status
+		if status == "failed" {
+			it.Error = truncate(msg, 400)
+		}
+	}
+	j.mu.Unlock()
+	j.changed()
+}
+
+// DataSize is the size of the i-th one on the source (bytes, unknown when not above zero).
+func (j *Job) DataSize(i int, size int64) {
+	j.mu.Lock()
+	if i >= 0 && i < len(j.v.Data) {
+		j.v.Data[i].Size = max(size, 0)
+	}
+	j.mu.Unlock()
+	j.changed()
+}
+
+// DataBytes reports the progress of a copy (compressed bytes sent).
+func (j *Job) DataBytes(i int, n int64) {
+	j.mu.Lock()
+	if i >= 0 && i < len(j.v.Data) {
+		j.v.Data[i].Bytes = n
+	}
+	j.mu.Unlock()
+	j.changed()
+}
+
+// DataLog adds a line to the i-th one's log.
+func (j *Job) DataLog(i int, line string) {
+	j.mu.Lock()
+	j.cur = fmt.Sprintf("data:%d", i)
+	j.log(line)
+	j.mu.Unlock()
+	j.changed()
+}
+
+// DataFailed names the paths and volumes that could not be copied.
+func (j *Job) DataFailed() []string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	var out []string
+	for _, it := range j.v.Data {
 		if it.Status == "failed" {
 			out = append(out, it.Name)
 		}

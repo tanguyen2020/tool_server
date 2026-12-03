@@ -35,6 +35,7 @@ type Plan struct {
 	Specs    []Spec    `json:"specs"`
 	Networks []Network `json:"networks"`
 	Files    []File    `json:"files"` // .env files written on the target before the containers are created
+	Data     []DataRef `json:"data"`  // mounted paths and named volumes copied from the source first
 	Options
 }
 
@@ -121,7 +122,7 @@ func (p Plan) validate() error {
 			return fmt.Errorf("invalid network %q", n.Name)
 		}
 	}
-	return nil
+	return p.validData()
 }
 
 // EnvFile returns the docker --env-file content of a container (the variables that fit on one line).

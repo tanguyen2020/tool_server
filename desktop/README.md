@@ -97,7 +97,12 @@ Built with Go + Wails; the plain-JS UI is embedded in a single `.exe` (~12 MB) a
   encrypted, to apply again next time). **3 Check** the target: name clashes (skip or replace), ports in use, missing
   mounted paths, CPU architecture, which images and config files it already has. **Images** are pulled, or **copied from
   the source** (`docker save | gzip | docker load` through this computer, by image ID so the target gets the build the
-  source runs: no registry login needed), or taken as they are on the target. **4 Deploy**: the script runs detached on the
+  source runs: no registry login needed), or taken as they are on the target. **Mounted files and folders** the target
+  lacks (`traefik.yml`, a `nginx` folder, `/docker-data/redis`…) and the data of **new named volumes** are copied from the
+  source too, each one ticked by default with its size: `tar | tar` through this computer, compressed, owners (numeric),
+  modes and the folders above them kept as on the source; unpacked into a private folder and moved into place when
+  complete, so a failed copy leaves nothing half done, and nothing already on the target is overwritten. When one fails,
+  no container is created. **4 Deploy**: the script runs detached on the
   target (`nohup`, values in private env files, never on a command line) with live progress per phase and per container,
   then checks after 10 seconds that each one keeps running and shows the last lines of the log of one that exited or
   restarts. Cancel, retry the failed ones, or go back and edit.

@@ -2,7 +2,7 @@
 // read with docker inspect; the environment variables are edited on the way (find and replace, one value for every
 // service that uses it, or per service), then a script creates and starts them on the target, in a terminal.
 // Edits are kept as a list of changes, so they can be undone one by one and saved as a profile for the next time.
-import { h, toast } from './util.js';
+import { h, toast, fmtBytes } from './util.js';
 import { call, confirmDialog } from './bridge.js';
 import { promptText } from './ui.js';
 import { icon } from './icons.js';
@@ -489,7 +489,7 @@ function chooseStep(ctx) {
       quick('None', () => { picked = new Set(); }),
       h('span', { class: 'spacer' }), count),
     list,
-    h('p', { class: 'hint' }, 'Their image, variables, ports, volumes, networks, restart policy and limits are copied. Data inside volumes is not: copy databases with Postgres → Copy.'),
+    h('p', { class: 'hint' }, 'Their image, variables, ports, volumes, networks, restart policy and limits are copied, and the mounted files, folders and volume data the target lacks.'),
     msg);
   if (draft && draft.sourceId === src.value) {
     picked = new Set(draft.source.specs.map((x) => x.name));
@@ -1226,7 +1226,34 @@ function reviewStep(ctx) {
   const preview = h('details', { class: 'clone-preview' }, h('summary', {}, 'Show the script'), h('pre', { class: 'mono' }, 'Loading…'));
   let pf = null;
 
-  const plan = () => ({ source, sourceId: draft.sourceId, specs, files, networks: draft.source.networks, images: opts.images, replace: opts.replace });
+  // Mounted paths and named volumes the target lacks: copied from the source unless unticked (opts.skipData).
+  opts.skipData = opts.skipData || [];
+  const dataKey = (d) => `${d.kind}:${d.name}`;
+  const copying = (d) => !opts.skipData.includes(dataKey(d));
+  let sizes = new Map(); // dataKey -> bytes on the source (-1 unknown)
+  // The paths missing on the target, once each (several containers may mount one), without the files the script writes.
+  const missingPaths = () => {
+    const out = [];
+    for (const p of pf?.paths || []) {
+      if (files.some((f) => f.path === p.source)) continue;
+      const x = out.find((o) => o.name === p.source);
+      if (x) { if (!x.containers.includes(p.container)) x.containers.push(p.container); } else out.push({ kind: 'path', name: p.source, type: p.kind, containers: [p.container] });
+    }
+    return out;
+  };
+  const candidates = () => [...missingPaths().filter((p) => p.type === 'dir' || p.type === 'file'), ...(pf?.volumes || []).map((v) => ({ kind: 'volume', name: v }))];
+  const dataToCopy = () => candidates().filter(copying).map(({ kind, name }) => ({ kind, name }));
+  async function measure() {
+    const list = candidates();
+    if (!list.length) return;
+    try {
+      const got = await call('CloneDataSizes', draft.sourceId, list.map(({ kind, name }) => ({ kind, name })));
+      sizes = new Map(list.map((d, i) => [dataKey(d), got[i] ?? -1]));
+      render();
+    } catch { /* sizes are a hint only */ }
+  }
+
+  const plan = () => ({ source, sourceId: draft.sourceId, specs, files, networks: draft.source.networks, data: dataToCopy(), images: opts.images, replace: opts.replace });
   preview.addEventListener('toggle', async () => {
     if (!preview.open) return;
     try { preview.lastChild.textContent = await call('ClonePreview', draft.targetId, plan()); } catch (err) { preview.lastChild.textContent = err.message; }
@@ -1314,20 +1341,49 @@ function reviewStep(ctx) {
         list(notWritten.map((f) => `${f.path}${f.usage === 'env-file' ? '  — used with --env-file: the variables are already set on the container' : ''}`)),
         h('p', { class: 'hint' }, 'Tick “Write to the target” on a file in the Config files tab to write it anyway.')));
     }
-    // The .env files the script writes are not missing.
-    const paths = pf.paths.filter((p) => !files.some((f) => f.path === p.source));
+    // A tick box per path or volume: copied from the source, or left out (an empty folder or volume).
+    const sizeText = (d) => { const b = sizes.get(dataKey(d)); return b == null ? '' : b < 0 ? 'size unknown' : fmtBytes(b); };
+    const tick = (d, label, ...more) => {
+      const cb = h('input', { type: 'checkbox', checked: copying(d) });
+      cb.addEventListener('change', () => {
+        opts.skipData = cb.checked ? opts.skipData.filter((k) => k !== dataKey(d)) : [...opts.skipData, dataKey(d)];
+        render();
+      });
+      const size = sizeText(d);
+      return h('label', { class: 'check clone-data' }, cb, h('span', { class: 'mono' }, label), ...more, size ? h('span', { class: 'muted' }, ` · ${size}`) : '');
+    };
+    const paths = missingPaths();
     if (paths.length) {
-      const missingFiles = paths.filter((p) => p.kind === 'file');
-      rows.push(item(missingFiles.length ? 'bad' : 'warn', `${paths.length} mounted path${paths.length === 1 ? ' does' : 's do'} not exist on ${target}`,
-        list(paths.map((p) => `${p.source} → ${p.container}${p.kind === 'file' ? ' (a file on the source)' : p.kind === 'dir' ? ' (a folder on the source)' : ''}`)),
-        h('p', { class: 'hint' }, missingFiles.length
-          ? 'Docker creates an empty folder for a missing path, so a config file mounted this way breaks the container: copy the files first (Files tab).'
-          : 'Docker creates them as empty folders.')));
+      const can = paths.filter((p) => p.type === 'dir' || p.type === 'file');
+      const copied = can.filter(copying);
+      const lostFiles = paths.filter((p) => p.type === 'file' && !copying(p));
+      const absent = paths.filter((p) => p.type !== 'dir' && p.type !== 'file');
+      const tone = lostFiles.length ? 'bad' : copied.length < paths.length ? 'warn' : 'info';
+      const title = copied.length === paths.length
+        ? `${paths.length} mounted path${paths.length === 1 ? '' : 's'} copied from ${source}`
+        : `${paths.length} mounted path${paths.length === 1 ? ' does' : 's do'} not exist on ${target}${copied.length ? ` · ${copied.length} copied from ${source}` : ''}`;
+      const what = (p) => ` → ${p.containers.join(', ')}${p.type === 'file' ? ' (file)' : p.type === 'dir' ? ' (folder)' : ''}`;
+      rows.push(item(tone, title,
+        list(paths.map((p) => (p.type === 'dir' || p.type === 'file')
+          ? tick(p, p.name, h('span', { class: 'muted' }, what(p)))
+          : h('span', {}, h('span', { class: 'mono' }, p.name), h('span', { class: 'muted' }, `${what(p)} — missing on ${source} too: Docker creates an empty folder`)))),
+        copied.length ? h('p', { class: 'hint' }, `Copied before the containers are created, with their owners and permissions (tar through this computer, compressed). Nothing already on ${target} is overwritten.`) : '',
+        lostFiles.length ? h('p', { class: 'hint' }, 'Docker creates an empty folder for a missing path, so a config file mounted this way breaks the container: tick it to copy it.') : '',
+        !lostFiles.length && copied.length + absent.length < paths.length ? h('p', { class: 'hint' }, 'The unticked ones are created as empty folders.') : ''));
     }
     if (pf.networks.length) rows.push(item('info', `Networks to create: ${pf.networks.join(', ')}`));
     if (pf.volumes.length) {
-      rows.push(item('info', `New volumes, created empty: ${pf.volumes.join(', ')}`,
-        h('p', { class: 'hint' }, 'Their data stays on the source server.')));
+      const vols = pf.volumes.map((v) => ({ kind: 'volume', name: v }));
+      const filled = vols.filter(copying);
+      rows.push(item('info', filled.length === vols.length
+        ? `${vols.length} new volume${vols.length === 1 ? '' : 's'}, data copied from ${source}`
+        : `${vols.length} new volume${vols.length === 1 ? '' : 's'}${filled.length ? ` · ${filled.length} with the data of ${source}` : ''} · ${vols.length - filled.length} created empty`,
+        list(vols.map((v) => tick(v, v.name))),
+        h('p', { class: 'hint' }, filled.length ? 'Ticked: its data is copied before the containers are created. Unticked: created empty.' : 'Their data stays on the source server: tick one to copy it.')));
+    }
+    if (dataToCopy().length) {
+      rows.push(item('info', 'Databases and other running services',
+        h('p', { class: 'hint' }, `Files are copied as they are at that moment while the containers keep running on ${source}. For a consistent copy of a database (redis, consul, postgres…), stop its container on ${source} first, or copy Postgres with Postgres → Copy.`)));
     }
     const warned = specs.filter((s) => s.warnings?.length);
     if (warned.length) {
@@ -1345,6 +1401,7 @@ function reviewStep(ctx) {
     try {
       pf = await call('ClonePreflight', draft.targetId, specs, files.map((f) => f.path));
       render();
+      measure();
     } catch (err) {
       checks.replaceChildren(item('bad', `Cannot check ${target}`, h('p', { class: 'card-error' }, err.message),
         h('button', { type: 'button', class: 'btn sm', onclick: () => { checks.replaceChildren(h('div', { class: 'clone-loading' }, h('span', { class: 'spinner' }), 'Checking…')); check(); } }, icon('refresh'), 'Try again')));

@@ -67,6 +67,16 @@ func (a *App) ClonePreflight(targetID string, specs []clone.Spec, files []string
 	return clone.Check(a.ctx, conn, srv, specs, files)
 }
 
+// CloneDataSizes measures mounted paths and volumes on the source server (bytes, -1 when unknown), to show what
+// copying them costs.
+func (a *App) CloneDataSizes(sourceID string, refs []clone.DataRef) ([]int64, error) {
+	srv, conn, err := a.server(sourceID)
+	if err != nil {
+		return nil, err
+	}
+	return clone.DataSizes(a.ctx, clone.Side{Srv: srv, Conn: conn}, refs)
+}
+
 // ClonePreview returns the script Start would run (the variables themselves stay in the env files).
 func (a *App) ClonePreview(targetID string, plan clone.Plan) (string, error) {
 	srv, ok := a.st.Get(targetID)
@@ -202,31 +212,58 @@ func (a *App) CloneStart(targetID string, plan clone.Plan) (string, error) {
 	}
 
 	go func() {
+		dst := clone.Side{Srv: srv, Conn: conn}
+		source := func() (*clone.Side, error) {
+			s, c, err := a.server(plan.SourceID)
+			if err != nil {
+				return nil, err
+			}
+			return &clone.Side{Srv: s, Conn: c}, nil
+		}
+		removeDir := func() { _, _ = conn.Exec(a.ctx, fmt.Sprintf(`rm -rf "$HOME/.serverdash/%s"`, name), 15*time.Second) }
 		// 1. The images, by the app: the target pulls them, or gets them from the source (no registry needed).
 		if images := clone.PlanImages(plan); len(images) > 0 {
 			cj.SetPhase("images")
 			var src *clone.Side
 			if plan.Images != clone.ImagesPull && plan.Images != clone.ImagesLocal {
-				if s, c, err := a.server(plan.SourceID); err == nil {
-					src = &clone.Side{Srv: s, Conn: c}
-				}
+				src, _ = source()
 			}
-			clone.GetImages(ctx, cj.Job, images, plan.Images, src, clone.Side{Srv: srv, Conn: conn})
+			clone.GetImages(ctx, cj.Job, images, plan.Images, src, dst)
+		}
+		// 2. The mounted files and folders and the volumes, by the app too (tar through this computer). Without
+		// them a container would start on empty folders: when one fails, no container is created.
+		if data := clone.PlanData(plan); len(data) > 0 && ctx.Err() == nil {
+			cj.SetPhase("data")
+			src, err := source()
+			if err != nil {
+				removeDir()
+				cj.Fail("Cannot copy the files and volumes: " + err.Error())
+				end()
+				return
+			}
+			clone.CopyData(ctx, cj.Job, data, *src, dst)
+			if failed := cj.DataFailed(); len(failed) > 0 && ctx.Err() == nil {
+				removeDir()
+				cj.Fail(fmt.Sprintf("%d of the files and volumes could not be copied (%s): no container was created. Fix it and run the clone again (what was copied stays).",
+					len(failed), strings.Join(failed, ", ")))
+				end()
+				return
+			}
 		}
 		if ctx.Err() != nil {
 			cj.CancelPending()
-			_, _ = conn.Exec(a.ctx, fmt.Sprintf(`rm -rf "$HOME/.serverdash/%s"`, name), 15*time.Second)
+			removeDir()
 			end()
 			return
 		}
 
-		// 2. The script, detached on the target (nohup) with its output in out.log; tail follows the file until it
+		// 3. The script, detached on the target (nohup) with its output in out.log; tail follows the file until it
 		// ends, then the exit code is reported and the folder removed.
 		cmd := fmt.Sprintf(`D="$HOME/.serverdash/%s"; : > "$D/out.log"; nohup sh "$D/run.sh" >> "$D/out.log" 2>&1 < /dev/null & pid=$!; `+
 			`tail -n +1 -f --pid=$pid "$D/out.log" 2>/dev/null; wait $pid; rc=$?; rm -rf "$D"; exit $rc`, name)
 		stream, err := conn.Stream(cmd)
 		if err != nil {
-			_, _ = conn.Exec(a.ctx, fmt.Sprintf(`rm -rf "$HOME/.serverdash/%s"`, name), 15*time.Second)
+			removeDir()
 			cj.Fail("Cannot start the copy on " + srv.Name + ": " + err.Error())
 			end()
 			return
