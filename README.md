@@ -34,18 +34,24 @@ Every release is built by GitHub Actions. The app checks for new versions in the
 
 ### Every server at a glance
 
-The **Overview** shows every server as a card or as a row in a sortable list. Each one has its status, CPU, RAM,
+The **Overview** shows every server as a card, as a row in a sortable list or as a tile on a host map. Each one has its status, CPU, RAM,
 fullest disk, load, uptime, containers and anything that needs attention: unreachable servers, threshold alerts,
 unhealthy or restarting containers, certificates about to expire, pending security updates and required reboots.
-Sort by *Problems first* to see those servers at the top.
+Sort by *Problems first* to see those servers at the top, or click a summary tile (*Unreachable*, *Need attention*, *Reboot required*)
+to show only those servers.
 
 ![List view in the light theme](docs/screenshots/overview-list-light.png)
+
+The **Host map** fills one tile per server from green to red by CPU, RAM, fullest disk or load per core, so a busy or
+nearly full server stands out among dozens. Hover a tile for its details, click it to open the server.
+
+![Host map filled by CPU, with the details of one server](docs/screenshots/host-map.png)
 
 ### Detailed server metrics with history
 
 Each server opens in its own tab, like a browser. The charts show CPU split into user, system, I/O wait and steal, along with load,
 memory and cache, swap activity, disk I/O and latency, pressure stall information (PSI), TCP connections and disk space.
-Pick **Live 30m** for 5-second samples, or **1h, 6h, 24h or 7d** from the history stored on disk.
+The time picker shows **Past 30 minutes · Live** (5-second samples) or **1 hour, 6 hours, 1 day or 7 days** from the history stored on disk.
 
 ![Server page with CPU, load, memory and swap charts](docs/screenshots/server.png)
 
@@ -113,7 +119,7 @@ Images can be pulled or copied straight from the source server.
 - **Docker cleanup**: removes stopped containers, unused images, build cache, networks and volumes, showing the space you get back.
 - **Run on servers**: runs one command on many servers at once and shows the results side by side.
 - **Snippets**, an **Activity** log of everything done from the app, **jump hosts** (`ssh -J`), desktop notifications,
-  light and dark themes, and import and export of the server list.
+  light and dark themes, a left menu that folds down to icons, and import and export of the server list.
 
 ## Getting started
 
@@ -137,6 +143,7 @@ the user is root or when sudo needs no password for that command.
 
 ### 2. Add the server in the app
 
+On first start the app shows a short welcome with **Add server** and **Import from file**.
 Click **Add server** and enter the host, port and user. Then choose how to sign in: a private key (pasted or picked from a file),
 the SSH agent, or a password. Click **Test connection**, then **Save**. To reach servers behind a bastion, choose it under *Connect through*.
 

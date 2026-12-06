@@ -5,8 +5,11 @@ Built with Go + Wails; the plain-JS UI is embedded in a single `.exe` (~12 MB) a
 
 ## Features
 
-- **Overview** in two views, switched with *Cards / List*: compact cards of equal height (issues on one line with "+N"),
-  or a dense sortable list (one row per server: status, CPU / RAM / fullest disk, load, uptime, containers, issues).
+- **Overview** in three views, switched with *Cards / List / Host map*: compact cards of equal height (issues on one line with "+N"),
+  a dense sortable list (one row per server: status, CPU / RAM / fullest disk, load, uptime, containers, issues),
+  or a **host map** (one tile per server filled green → red by CPU, RAM, fullest disk or load per core; hover for details).
+  With no server yet it shows a short welcome with *Add server* and *Import from file*; servers still connecting show
+  placeholder bars until their first metrics arrive.
   Sort by *Problems first* (unreachable servers, alerts, container issues, expiring certificates, then reboot / updates),
   name, CPU, RAM, disk or load; group by group; the stat tiles (Online, Unreachable, Need attention, Reboot required)
   filter the list. The choices are saved in settings.json, like the other view preferences.
@@ -23,7 +26,7 @@ Built with Go + Wails; the plain-JS UI is embedded in a single `.exe` (~12 MB) a
   swap activity and OOM kills; disk I/O (throughput, IOPS, latency and utilization per disk); disk space and inode usage; network; per-core CPU;
   **pressure stall (PSI)** for CPU / memory / I/O (`/proc/pressure`, Linux 4.20+); **disk latency** (ms per request) and
   **utilization** of the busiest disk; **TCP connections** (open and TIME_WAIT, `/proc/net/sockstat`); **disk space over time**;
-  charts with a time range picker: **Live 30m** (5-second samples) or **1h / 6h / 24h / 7d** from the on-disk history.
+  charts with a time picker: **Past 30 minutes · Live** (5-second samples) or **1 hour / 6 hours / 1 day / 7 days** from the on-disk history.
 - **History** stored in `%AppData%\ServerDashboard\history.db` (bbolt): 1-minute averages, kept 7 days, survives restarts.
   Data is only recorded while the app is running; gaps show as breaks in the charts.
 - **Disk full forecast:** a straight-line trend of each mount over the last 3 days (needs 6 h of history) says how fast
@@ -84,7 +87,7 @@ Built with Go + Wails; the plain-JS UI is embedded in a single `.exe` (~12 MB) a
   complete. Cancel or a failure stops the processes on both servers and removes the temporary files and that database. If the
   app is killed mid-job, the next job on the same container removes those leftovers (jobs still running, from any computer,
   are recognised by a heartbeat file and kept). Finished jobs are kept in `pgjobs.json` (last 50). End-to-end test: `PGDB_IT=1 go test ./internal/pgdb -run Integration`.
-- **Clone tab** (button *Clone* in the top bar, or *Clone to server…* on a server's Containers tab): copy containers started
+- **Clone tab** (button *Clone* in the left menu, or *Clone to server…* on a server's Containers tab): copy containers started
   with `docker run` from one server to another, edit them on the way, and start them there. **1 Choose** the servers and
   containers; **2 Edit**: the settings are read with `docker inspect` (only the variables set for the container, not the
   image's), then edited *by container* (name on the target, image, variables, published ports), *by value* (each distinct
@@ -186,11 +189,11 @@ Everything runs on the SSH connection the dashboard already holds; commands are 
   answer apt's prompts (and sudo's password if asked); the maintenance status is checked again afterwards.
 - **TLS certificates** (checked hourly with maintenance): Let's Encrypt certificates and the ones referenced by
   nginx / Apache, with days left. An alert fires when one expires within 14 days; the server card shows it too.
-- **Run on servers** (top bar): one command on several servers at once (pick by group, filter), results side by side
+- **Run on servers** (left menu): one command on several servers at once (pick by group, filter), results side by side
   with exit code, duration and output (stdout / stderr); cancel while running. Runs without a terminal: use `sudo -n`.
-- **Snippets** (top bar, and *Snippets* in the terminal panel): saved commands for every server or one server. In a
+- **Snippets** (left menu, and *Snippets* in the terminal panel): saved commands for every server or one server. In a
   terminal they are typed in but not run until you press Enter; also usable in *Run on servers*.
-- **Activity** (top bar): what was done from the app — container, compose, service, file, cleanup, reboot, tunnel,
+- **Activity** (left menu): what was done from the app — container, compose, service, file, cleanup, reboot, tunnel,
   run-command and server-list actions — with time, server, Windows user and result. Last 5000 entries, kept locally.
 - **Export / Import** (Overview): the server list (groups, jump hosts, key file paths) and snippets as JSON.
   No passwords or keys are exported; servers using a password or pasted key ask for it again after import.
@@ -237,8 +240,7 @@ executable) with `latest.json.sig`, an **Ed25519 signature** made in CI with the
 The app embeds the matching public key (`internal/updater/updater.go`). It checks for a newer release
 20 seconds after start and then every 6 hours, downloads it in the background, verifies the signature and
 the checksum, and installs it when the app closes (or right away with *Restart now*). Nothing that is not
-signed with the project's key is ever installed. Turn it off in the Updates dialog (click the version in
-the top bar).
+signed with the project's key is ever installed. Turn it off in the Updates dialog (click the version at the bottom of the left menu).
 
 Release files:
 

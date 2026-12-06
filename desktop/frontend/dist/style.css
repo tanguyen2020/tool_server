@@ -1627,7 +1627,7 @@ tbody tr:not(.project-row):hover td { background: color-mix(in srgb, var(--ink) 
 .bk-stat.t-blue .bk-stat-icon { color: var(--accent-ink); background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .bk-stat.t-gray .bk-stat-icon { color: var(--ink-2); background: color-mix(in srgb, var(--ink) 7%, transparent); }
 .bk-stat.t-green .bk-stat-icon { color: var(--good); background: color-mix(in srgb, var(--good) 12%, transparent); }
-.bk-stat.t-violet .bk-stat-icon { color: var(--cat-7); background: color-mix(in srgb, var(--cat-7) 13%, transparent); }
+.bk-stat.t-violet .bk-stat-icon { color: var(--cat-1); background: color-mix(in srgb, var(--cat-1) 13%, transparent); } /* blue: no purple in the UI */
 .bk-stat-body { min-width: 0; }
 .bk-stat-label { font-size: 12.5px; }
 .bk-stat-value { font-size: 22px; margin-top: 1px; }
@@ -2186,11 +2186,16 @@ main { --pad-x: 24px; padding: 20px var(--pad-x) 32px; }
 .sidenav [data-tip]::after { display: none; }
 :root[data-nav="collapsed"] .sidenav [data-tip]::after { display: block; top: 50%; left: calc(100% + 12px); transform: translate(-3px, -50%); }
 :root[data-nav="collapsed"] .sidenav [data-tip]:hover::after { transform: translate(0, -50%); }
-:root[data-nav="collapsed"] .sidenav .nav-label, :root[data-nav="collapsed"] .sidenav .version-btn { display: none; }
+:root[data-nav="collapsed"] .sidenav .nav-label { display: none; }
+/* The version stays reachable (it opens the Updates dialog): small and centred under the icons. */
+:root[data-nav="collapsed"] .sidenav .version-btn { align-self: center; max-width: 48px; margin: 8px 0 0; padding: 0 3px; overflow: hidden;
+  font-size: 9.5px; letter-spacing: -0.02em; text-overflow: clip; white-space: nowrap; }
 :root[data-nav="collapsed"] .sidenav .nav-title { display: block; height: 1px; margin: 10px 8px; padding: 0; overflow: hidden; color: transparent; background: rgba(255, 255, 255, 0.10); }
 :root[data-nav="collapsed"] .sidenav .brand { justify-content: center; padding: 0; }
 :root[data-nav="collapsed"] .nav-item { justify-content: center; padding: 0; }
-:root[data-nav="collapsed"] .sidenav :is(.pg-badge, .clone-btn-badge) { position: absolute; top: 1px; right: -2px; height: 14px; padding: 0 3px; font-size: 9px; line-height: 14px; }
+/* Collapsed: the running-job badge becomes a dot in the corner, so it never covers the icon (the text stays for screen readers). */
+:root[data-nav="collapsed"] .sidenav :is(.pg-badge, .clone-btn-badge) { position: absolute; top: 6px; right: 6px; width: 8px; min-width: 0; height: 8px; padding: 0;
+  border-radius: 50%; font-size: 0; line-height: 0; box-shadow: 0 0 0 2px var(--nav-bg); }
 :root[data-nav="collapsed"] #nav-collapse svg { transform: scaleX(-1); }
 
 /* ---------- Header: the open tabs, underlined like Datadog's page tabs ---------- */
