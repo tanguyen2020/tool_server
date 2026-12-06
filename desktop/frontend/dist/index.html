@@ -11,25 +11,34 @@
   <script type="module" src="app.js"></script>
 </head>
 <body>
-  <header class="topbar">
+  <!-- Left navigation rail: the app's sections and tools. Collapses to icons (button at the bottom). -->
+  <aside class="sidenav" aria-label="Main navigation">
     <a class="brand" href="#/" aria-label="Server Dashboard: overview">
       <span class="brand-logo"><img src="favicon.svg" alt="" width="20" height="20"></span>
-      <span class="brand-name">Server Dashboard</span>
+      <span class="brand-name nav-label">Server Dashboard</span>
     </a>
-    <button type="button" class="version-btn" id="version-btn" title="Version and updates"></button>
-    <span class="topbar-sep" aria-hidden="true"></span>
-    <nav class="tabbar" id="tabs" role="tablist" aria-label="Open servers"></nav>
-    <div class="topbar-actions">
-      <button type="button" class="btn pg-btn" id="db-btn" title="Back up, restore and copy PostgreSQL databases">Postgres</button>
-      <span class="topbar-sep" aria-hidden="true"></span>
-      <button type="button" class="btn icon-btn" id="run-btn" data-tip="Run a command on servers" aria-label="Run a command on servers"></button>
-      <button type="button" class="btn icon-btn" id="clone-btn" data-tip="Clone containers to another server" aria-label="Clone containers to another server"></button>
-      <button type="button" class="btn icon-btn" id="snippets-btn" data-tip="Snippets" aria-label="Snippets"></button>
-      <button type="button" class="btn icon-btn" id="activity-btn" data-tip="Activity" aria-label="Activity"></button>
-      <button type="button" class="btn icon-btn" id="alerts-btn" data-tip="Alert thresholds" aria-label="Alert thresholds"></button>
-      <label class="btn icon-btn notify-toggle" data-tip="Desktop notifications"><input type="checkbox" id="notify-toggle" aria-label="Desktop notifications"></label>
-      <button type="button" class="btn icon-btn theme-btn" id="theme-toggle" aria-label="Theme"></button>
+    <nav class="nav-group" aria-label="Sections">
+      <a class="nav-item" id="nav-overview" href="#/" data-tip="Overview"><span class="nav-label">Overview</span></a>
+      <button type="button" class="nav-item" id="db-btn" data-tip="Postgres Backup &amp; Restore"><span class="nav-label">Postgres</span></button>
+      <button type="button" class="nav-item" id="clone-btn" data-tip="Clone containers to another server"><span class="nav-label">Clone</span></button>
+    </nav>
+    <div class="nav-title nav-label">Tools</div>
+    <nav class="nav-group" aria-label="Tools">
+      <button type="button" class="nav-item" id="run-btn" data-tip="Run a command on servers"><span class="nav-label">Run command</span></button>
+      <button type="button" class="nav-item" id="snippets-btn" data-tip="Snippets"><span class="nav-label">Snippets</span></button>
+      <button type="button" class="nav-item" id="activity-btn" data-tip="Activity"><span class="nav-label">Activity</span></button>
+    </nav>
+    <span class="spacer"></span>
+    <div class="nav-group">
+      <button type="button" class="nav-item" id="alerts-btn" data-tip="Alert thresholds"><span class="nav-label">Alert thresholds</span></button>
+      <label class="nav-item notify-toggle" data-tip="Desktop notifications"><input type="checkbox" id="notify-toggle" aria-label="Desktop notifications"><span class="nav-label">Notifications</span></label>
+      <button type="button" class="nav-item theme-btn" id="theme-toggle" aria-label="Theme"></button>
+      <button type="button" class="nav-item" id="nav-collapse" data-tip="Expand menu"><span class="nav-label">Collapse menu</span></button>
     </div>
+    <button type="button" class="version-btn" id="version-btn" title="Version and updates"></button>
+  </aside>
+  <header class="topbar">
+    <nav class="tabbar" id="tabs" role="tablist" aria-label="Open servers"></nav>
   </header>
   <main id="view"></main>
 

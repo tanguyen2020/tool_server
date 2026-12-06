@@ -247,11 +247,11 @@ async function rebootServer(id) {
 }
 
 // ---------------------------------------------------------------- Overview
-// Two views of the same servers: compact cards, or a dense sortable list. Both can be grouped, sorted
+// Three views of the same servers: compact cards, a dense sortable list, or a host map. All can be grouped, sorted
 // (problems first by default) and filtered with the stat tiles. The choices are remembered.
 const OV_KEY = 'overviewPrefs';
 function loadOvPrefs() {
-  const def = { view: 'cards', sort: 'issues', group: true, filter: 'all' };
+  const def = { view: 'cards', sort: 'issues', group: true, filter: 'all', fill: 'cpu' };
   return { ...def, ...getJSONPref(OV_KEY) };
 }
 
@@ -342,6 +342,10 @@ const serverMenu = (id) => [
   { label: 'Remove from dashboard…', icon: 'trash', danger: true, action: () => removeServer(id) },
 ];
 
+// No metrics yet: the first collection is still running. Shown as placeholder bars, not as dashes or "No issues".
+const isLoading = (snap) => !snap.host && (!snap.status || snap.status === 'connecting');
+const sk = (cls = '') => h('span', { class: `sk ${cls}`, 'aria-hidden': 'true' });
+
 function serverCard(id) {
   const name = h('div', { class: 'card-title' });
   const sub = h('div', { class: 'card-sub' });
@@ -368,14 +372,16 @@ function serverCard(id) {
     const cfg = state.servers.get(id);
     const snap = state.snaps.get(id) || { status: 'connecting' };
     const host = snap.host;
+    const loading = isLoading(snap);
     el.classList.toggle('offline', snap.status === 'offline' || snap.status === 'rebooting');
+    el.classList.toggle('is-loading', loading);
     name.replaceChildren(cfg.name, hostLabel(cfg, host));
     name.title = host?.hostname && host.hostname !== cfg.name ? `${cfg.name} · ${host.hostname}` : cfg.name;
     sub.textContent = serverSub(cfg, host);
     sub.title = `${cfg.username}@${cfg.host}:${cfg.port}${host?.os ? ` · ${host.os}` : ''}`;
     chipSlot.replaceChildren(statusChip(snap.status));
     const issues = serverIssues(snap);
-    issuesRow.replaceChildren(...(issues.length ? issueChips(issues, 2) : [h('span', { class: 'muted ok-line' }, '✓ No issues')]));
+    issuesRow.replaceChildren(...(loading ? [sk('sk-wide')] : issues.length ? issueChips(issues, 2) : [h('span', { class: 'muted ok-line' }, '✓ No issues')]));
     cpuLbl.textContent = host ? `CPU · ${host.cores} cores` : 'CPU';
     cpuVal.textContent = fmtPct(host?.cpu);
     setMeter(cpuM, host?.cpu);
@@ -416,9 +422,13 @@ function serverRow(id) {
     const d = snap.docker;
     const disk = fullestDisk(host);
     const issues = serverIssues(snap);
+    const loading = isLoading(snap);
     tr.classList.toggle('offline', snap.status === 'offline' || snap.status === 'rebooting');
     tr.classList.toggle('row-issue', issues.some((i) => i.level === 'critical'));
-    const pctCell = (pct, label, title) => h('td', { class: 'num', title }, h('div', { class: 'cell-pct' }, h('span', {}, fmtPct(pct, 0)), miniMeter(pct)), label ? h('div', { class: 'muted small' }, label) : '');
+    tr.classList.toggle('is-loading', loading);
+    const pctCell = (pct, label, title) => (loading ? h('td', { class: 'num' }, sk(), sk('sk-sm'))
+      : h('td', { class: 'num', title }, h('div', { class: 'cell-pct' }, h('span', {}, fmtPct(pct, 0)), miniMeter(pct)), label ? h('div', { class: 'muted small' }, label) : ''));
+    const skCell = (td) => (loading ? h('td', { class: 'num' }, sk('sk-short')) : td);
     const badContainers = (d?.containers || []).filter(hasIssue).length;
     tr.replaceChildren(
       h('td', {}, statusChip(snap.status)),
@@ -426,10 +436,10 @@ function serverRow(id) {
       pctCell(host?.cpu, host ? `${host.cores} cores` : '', 'CPU'),
       pctCell(host?.mem.pct, host ? `${fmtBytes(host.mem.used, 0)} / ${fmtBytes(host.mem.total, 0)}` : '', 'RAM'),
       pctCell(disk?.pct, disk ? `${disk.mount} · ${fmtBytes(disk.size, 0)}` : '', 'Fullest disk'),
-      h('td', { class: `num ${host && host.load[0] > host.cores ? 'warn-text' : ''}`, title: host ? `Load 1 / 5 / 15 min · ${host.cores} cores` : '' }, host ? host.load[0].toFixed(2) : '–'),
-      h('td', { class: 'num' }, fmtUptime(host?.uptime)),
-      h('td', { class: 'num' }, d ? (d.available ? `${d.running}/${d.total}` : h('span', { class: 'chip critical' }, 'error')) : '–',
-        badContainers ? h('div', { class: 'small crit-text' }, `${badContainers} with issues`) : ''),
+      skCell(h('td', { class: `num ${host && host.load[0] > host.cores ? 'warn-text' : ''}`, title: host ? `Load 1 / 5 / 15 min · ${host.cores} cores` : '' }, host ? host.load[0].toFixed(2) : '–')),
+      skCell(h('td', { class: 'num' }, fmtUptime(host?.uptime))),
+      skCell(h('td', { class: 'num' }, d ? (d.available ? `${d.running}/${d.total}` : h('span', { class: 'chip critical' }, 'error')) : '–',
+        badContainers ? h('div', { class: 'small crit-text' }, `${badContainers} with issues`) : '')),
       h('td', { class: 'srv-issues' }, h('div', { class: 'card-chips one-line' }, ...(issues.length ? issueChips(issues, 3) : [h('span', { class: 'muted' }, '–')]))),
       h('td', {}, more),
     );
@@ -437,6 +447,141 @@ function serverRow(id) {
   wireServerOpen(tr, id);
   return { el: tr, update };
 }
+
+// ---------------------------------------------------------------- Host map
+// Datadog-style host map: one tile per server, filled by a metric from green (idle) to red (full).
+// The value is written on the tile, so the colour is never the only cue; hover for details, click to open.
+const MAP_FILLS = {
+  cpu: { label: 'CPU', value: (host) => host?.cpu, text: (v) => `${Math.round(v)}%` },
+  mem: { label: 'RAM', value: (host) => host?.mem.pct, text: (v) => `${Math.round(v)}%` },
+  disk: { label: 'Fullest disk', value: (host) => fullestDisk(host)?.pct, text: (v) => `${Math.round(v)}%` },
+  // Load per core: 1.0 (every core busy) is the red end of the scale.
+  load: { label: 'Load per core', value: (host) => (host?.cores ? (host.load[0] / host.cores) * 100 : null), text: (v) => (v / 100).toFixed(2) },
+};
+// Scale stops: value (0–100) -> RGB, green -> lime -> yellow -> orange -> red.
+const MAP_STOPS = [[0, [46, 179, 112]], [50, [150, 196, 62]], [70, [240, 191, 44]], [85, [240, 132, 36]], [100, [224, 57, 62]]];
+function mapColor(v) {
+  const x = Math.max(0, Math.min(100, v));
+  let i = 1;
+  while (i < MAP_STOPS.length - 1 && x > MAP_STOPS[i][0]) i++;
+  const [a, ca] = MAP_STOPS[i - 1];
+  const [b, cb] = MAP_STOPS[i];
+  const t = (x - a) / (b - a);
+  const c = ca.map((u, k) => Math.round(u + (cb[k] - u) * t));
+  const light = (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) / 255 > 0.5; // dark text on the light end of the scale
+  return { bg: `rgb(${c.join(',')})`, ink: light ? '#1d1b2c' : '#ffffff' };
+}
+const MAP_GRADIENT = `linear-gradient(90deg, ${MAP_STOPS.map(([p, c]) => `rgb(${c.join(',')}) ${p}%`).join(', ')})`;
+
+// One floating details card shared by the tiles of a map.
+function mapTooltip() {
+  const el = h('div', { class: 'tooltip hm-tip', hidden: true, role: 'tooltip' });
+  document.body.append(el);
+  const tip = {
+    owner: null,
+    show(tile, info, fillKey) {
+      if (!info) return;
+      tip.owner = tile;
+      const { cfg, snap, issues } = info;
+      const host = snap.host;
+      const disk = fullestDisk(host);
+      const d = snap.docker;
+      const row = (key, label, value) => [h('dt', {}, label), h('dd', { class: key === fillKey ? 'on' : '' }, value)];
+      el.replaceChildren(
+        h('div', { class: 'hm-tip-head' }, statusChip(snap.status), h('span', { class: 'hm-tip-name' }, cfg.name)),
+        h('div', { class: 'muted small hm-tip-sub' }, [host?.hostname, `${cfg.username}@${cfg.host}`].filter(Boolean).join(' · ')),
+        host ? h('dl', { class: 'kv-grid' },
+          ...row('cpu', 'CPU', `${fmtPct(host.cpu)} · ${host.cores} cores`),
+          ...row('mem', 'RAM', `${fmtPct(host.mem.pct)} · ${fmtBytes(host.mem.used)} / ${fmtBytes(host.mem.total)}`),
+          ...row('disk', `Disk ${disk?.mount || ''}`, disk ? `${fmtPct(disk.pct)} · ${fmtBytes(disk.used)} / ${fmtBytes(disk.size)}` : '–'),
+          ...row('load', 'Load', `${host.load.map((v) => v.toFixed(2)).join(' ')}`),
+          ...row('', 'Containers', d ? (d.available ? `${d.running} / ${d.total} running` : 'error') : '–'),
+          ...row('', 'Up', fmtUptime(host.uptime))) : (snap.error ? h('div', { class: 'small crit-text hm-tip-err' }, snap.error) : ''),
+        isLoading(snap) ? h('div', { class: 'muted small' }, 'Collecting the first metrics…')
+          : issues.length ? h('div', { class: 'card-chips' }, ...issueChips(issues, 4)) : h('div', { class: 'ok-line hm-tip-ok' }, '✓ No issues'),
+      );
+      el.hidden = false;
+      // Beside the tile, flipped to the other side or above when it would leave the window.
+      const r = tile.getBoundingClientRect();
+      const w = el.offsetWidth;
+      const ht = el.offsetHeight;
+      let x = r.right + 10;
+      if (x + w > window.innerWidth - 8) x = r.left - w - 10;
+      if (x < 8) x = Math.max(8, Math.min(r.left, window.innerWidth - w - 8));
+      let y = Math.min(r.top, window.innerHeight - ht - 8);
+      if (y < 8) y = 8;
+      el.style.left = `${x}px`;
+      el.style.top = `${y}px`;
+    },
+    hide(tile) {
+      if (tile && tip.owner !== tile) return;
+      tip.owner = null;
+      el.hidden = true;
+    },
+    destroy() {
+      window.removeEventListener('scroll', onScroll);
+      el.remove();
+    },
+  };
+  // The card is placed once: scrolling would leave it behind, so it goes away.
+  const onScroll = () => tip.hide();
+  window.addEventListener('scroll', onScroll, { passive: true });
+  return tip;
+}
+
+function serverTile(id, getFill, tip) {
+  const nameEl = h('span', { class: 'hm-name' });
+  const valEl = h('span', { class: 'hm-val num' });
+  const flag = h('i', { class: 'hm-flag', hidden: true });
+  const el = h('div', { class: 'hm-tile', role: 'link', tabindex: '0' }, flag, nameEl, valEl);
+  let info = null;
+  const update = () => {
+    const cfg = state.servers.get(id);
+    const snap = state.snaps.get(id) || { status: 'connecting' };
+    const fillKey = getFill();
+    const fill = MAP_FILLS[fillKey] || MAP_FILLS.cpu;
+    const v = snap.status === 'online' ? fill.value(snap.host) : null;
+    const issues = serverIssues(snap);
+    nameEl.textContent = cfg.name;
+    valEl.textContent = v != null ? fill.text(v) : snap.status === 'online' ? '–' : snap.status === 'offline' ? 'Offline' : `${snap.status[0].toUpperCase()}${snap.status.slice(1)}…`;
+    el.classList.toggle('nodata', v == null);
+    el.classList.toggle('offline', snap.status === 'offline');
+    el.classList.toggle('is-loading', isLoading(snap));
+    if (v == null) {
+      el.style.removeProperty('--hm-bg');
+      el.style.removeProperty('--hm-ink');
+    } else {
+      const c = mapColor(v);
+      el.style.setProperty('--hm-bg', c.bg);
+      el.style.setProperty('--hm-ink', c.ink);
+    }
+    // A dot in the corner when something needs attention (offline tiles say so already).
+    const worst = issues.some((i) => i.level === 'critical') ? 'critical' : issues.some((i) => i.level === 'warning') ? 'warning' : '';
+    flag.hidden = !worst || snap.status === 'offline';
+    flag.className = `hm-flag ${worst}`;
+    el.setAttribute('aria-label', `${cfg.name}: ${fill.label} ${valEl.textContent}${issues.length ? `, ${issues.length} issue${issues.length > 1 ? 's' : ''}` : ''}`);
+    info = { cfg, snap, issues };
+    if (tip.owner === el) tip.show(el, info, fillKey);
+  };
+  const show = () => tip.show(el, info, getFill());
+  el.addEventListener('mouseenter', show);
+  el.addEventListener('focus', show);
+  el.addEventListener('mouseleave', () => tip.hide(el));
+  el.addEventListener('blur', () => tip.hide(el));
+  el.addEventListener('click', () => tip.hide());
+  wireServerOpen(el, id);
+  return { el, update };
+}
+
+const ONBOARD_ART = `<svg viewBox="0 0 240 110" width="240" height="110">
+  <rect class="bg" x="12" y="18" width="84" height="58" rx="6"/>
+  <polyline class="a" points="24,62 38,52 50,56 62,40 74,46 86,32"/>
+  <path d="M46 76v10M34 86h36"/>
+  <path class="a dash" d="M104 47h32"/>
+  <rect class="bg" x="144" y="12" width="84" height="24" rx="4"/><circle class="dot" cx="157" cy="24" r="3.5"/><path d="M170 24h44"/>
+  <rect class="bg" x="144" y="42" width="84" height="24" rx="4"/><circle class="dot" cx="157" cy="54" r="3.5"/><path d="M170 54h32"/>
+  <rect class="bg" x="144" y="72" width="84" height="24" rx="4"/><circle class="dot" cx="157" cy="84" r="3.5"/><path d="M170 84h38"/>
+</svg>`;
 
 const OV_SORTS = {
   issues: (a, b) => issueScore(state.snaps.get(b.id)) - issueScore(state.snaps.get(a.id)),
@@ -465,10 +610,19 @@ function overviewView(root) {
   const list = h('div');
   const cards = new Map();
   const rows = new Map();
+  const tiles = new Map();
+  const tip = mapTooltip();
+  const views = () => (prefs.view === 'list' ? rows : prefs.view === 'map' ? tiles : cards);
 
-  const viewBtns = [['cards', 'Cards'], ['list', 'List']].map(([k, label]) => h('button', {
+  const viewBtns = [['cards', 'Cards', 'grid'], ['list', 'List', 'logs'], ['map', 'Host map', 'hexagon']].map(([k, label, ic]) => h('button', {
     type: 'button', class: 'tab', 'data-view': k, onclick: () => { prefs.view = k; save(); build(); },
-  }, icon(k === 'cards' ? 'grid' : 'logs'), label));
+  }, icon(ic), label));
+  // Host map: the metric the tiles are filled by.
+  const fillSel = h('select', { 'aria-label': 'Fill the host map by' },
+    ...Object.entries(MAP_FILLS).map(([v, f]) => h('option', { value: v }, `Fill: ${f.label}`)));
+  if (!MAP_FILLS[prefs.fill]) prefs.fill = 'cpu';
+  fillSel.value = prefs.fill;
+  fillSel.addEventListener('change', () => { prefs.fill = fillSel.value; save(); build(); });
   const sortSel = h('select', { 'aria-label': 'Sort servers' },
     ...[['issues', 'Problems first'], ['name', 'Name'], ['cpu', 'CPU'], ['mem', 'RAM'], ['disk', 'Disk'], ['load', 'Load']].map(([v, l]) => h('option', { value: v }, `Sort: ${l}`)));
   sortSel.value = prefs.sort;
@@ -478,15 +632,13 @@ function overviewView(root) {
   const addBtn = h('button', { class: 'btn primary', onclick: () => openServerForm(null, groupsList(), [...state.servers.values()]) }, icon('plus'), 'Add server');
   const exportBtn = h('button', { class: 'btn act act-logs', title: 'Save the server list and snippets to a file (no passwords or keys)', onclick: exportServers }, icon('exportIcon'), 'Export');
   const importBtn = h('button', { class: 'btn act act-logs', title: 'Add servers from an export file', onclick: importServers }, icon('importIcon'), 'Import');
-  root.replaceChildren(
-    statsEl,
-    h('div', { class: 'toolbar' }, search,
+  const toolbar = h('div', { class: 'toolbar' }, search,
       h('div', { class: 'tabs', role: 'group', 'aria-label': 'View' }, viewBtns),
+      fillSel,
       sortSel,
       h('label', { class: 'check' }, groupBox, 'Group by group'),
-      h('span', { class: 'spacer' }), exportBtn, importBtn, addBtn),
-    list,
-  );
+      h('span', { class: 'spacer' }), exportBtn, importBtn, addBtn);
+  root.replaceChildren(statsEl, toolbar, list);
 
   // Stat tiles double as filters (click again to show all).
   function updateStats() {
@@ -516,11 +668,12 @@ function overviewView(root) {
   let lastOrder = '';
   function build() {
     viewBtns.forEach((b) => b.classList.toggle('active', b.dataset.view === prefs.view));
+    fillSel.hidden = prefs.view !== 'map';
+    // No server yet: a welcome panel instead of empty tiles and a toolbar with nothing to act on.
+    statsEl.hidden = toolbar.hidden = !state.servers.size;
     if (!state.servers.size) {
-      list.replaceChildren(h('div', { class: 'panel empty' },
-        h('p', {}, 'No servers yet.'),
-        h('button', { class: 'btn primary', onclick: () => openServerForm(null, [], []) }, '+ Add your first server')));
-      lastOrder = '';
+      if (lastOrder !== 'onboard') list.replaceChildren(onboardPanel());
+      lastOrder = 'onboard';
       return;
     }
     const q = search.value.trim().toLowerCase();
@@ -537,11 +690,30 @@ function overviewView(root) {
       groups.get(g).push(s);
     }
     const ordered = [...groups.entries()].sort(([a], [b]) => (a === 'Ungrouped') - (b === 'Ungrouped') || a.localeCompare(b));
-    const order = `${prefs.view}|${ordered.map(([g, items]) => `${g}:${items.map((s) => s.id).join(',')}`).join(';')}`;
+    const order = `${prefs.view}|${prefs.view === 'map' ? prefs.fill : ''}|${ordered.map(([g, items]) => `${g}:${items.map((s) => s.id).join(',')}`).join(';')}${servers.length ? '' : `|none:${prefs.filter}:${q}`}`;
     if (order !== lastOrder) {
       lastOrder = order;
       const showTitles = prefs.group && (ordered.length > 1 || ordered[0]?.[0] !== 'Ungrouped');
-      if (prefs.view === 'list') {
+      tip.hide();
+      if (prefs.view === 'map') {
+        const fill = MAP_FILLS[prefs.fill];
+        const ends = prefs.fill === 'load' ? ['0', '0.5', '1.0+'] : ['0%', '50%', '100%'];
+        list.replaceChildren(h('div', { class: 'panel hm-panel' },
+          h('div', { class: 'hm-head' },
+            h('span', { class: 'hm-title' }, `Hosts filled by ${fill.label}`),
+            h('span', { class: 'muted small' }, `${servers.length} server${servers.length === 1 ? '' : 's'}`),
+            h('div', { class: 'hm-legend', 'aria-hidden': 'true' },
+              h('span', { class: 'hm-scale-wrap' }, h('span', { class: 'hm-scale', style: `background: ${MAP_GRADIENT}` }),
+                h('span', { class: 'hm-scale-labels' }, ...ends.map((t) => h('span', {}, t)))),
+              h('span', { class: 'hm-key' }, h('i', { class: 'hm-nodata-key' }), 'No data / offline'),
+              h('span', { class: 'hm-key' }, h('i', { class: 'hm-flag-key' }), 'Needs attention'))),
+          ...ordered.map(([g, items]) => h('section', { class: 'hm-group' },
+            showTitles ? h('div', { class: 'hm-group-title' }, g, h('span', { class: 'hm-group-count' }, String(items.length))) : null,
+            h('div', { class: 'hm-tiles' }, items.map((s) => {
+              if (!tiles.has(s.id)) tiles.set(s.id, serverTile(s.id, () => prefs.fill, tip));
+              return tiles.get(s.id).el;
+            }))))));
+      } else if (prefs.view === 'list') {
         const tbody = h('tbody');
         for (const [g, items] of ordered) {
           if (showTitles) tbody.append(h('tr', { class: 'project-row' }, h('td', { colspan: 10 }, `${g} (${items.length})`)));
@@ -562,10 +734,10 @@ function overviewView(root) {
           })),
         ]).filter(Boolean));
       }
-      if (!servers.length) list.append(h('div', { class: 'empty' }, prefs.filter !== 'all' ? 'No server in this state.' : 'No servers match the search.'));
+      if (!servers.length) list.append(noMatch(q));
     }
-    const views = prefs.view === 'list' ? rows : cards;
-    for (const s of servers) views.get(s.id)?.update();
+    const shown = views();
+    for (const s of servers) shown.get(s.id)?.update();
   }
 
   // Re-sorting on every snapshot would make rows jump: values update live, the order at most every 5 s.
@@ -575,16 +747,46 @@ function overviewView(root) {
     reorderTimer = setTimeout(() => { reorderTimer = null; build(); }, prefs.sort === 'name' ? 0 : 5000);
   };
 
+  // Nothing to show for the search or the stat filter: say why and offer the way back.
+  function noMatch(q) {
+    const showAll = () => { prefs.filter = 'all'; save(); updateStats(); build(); };
+    const clear = () => { search.value = ''; build(); search.focus(); };
+    const filtered = prefs.filter !== 'all';
+    return h('div', { class: 'panel empty empty-state' }, icon('search'),
+      h('div', { class: 'empty-title' }, q ? `No servers match “${search.value.trim()}”` : 'No server in this state'),
+      h('div', { class: 'muted small' }, q && filtered ? 'The search and the selected tile both filter the list.' : q ? 'The search looks at names, addresses, groups and host names.' : 'Click the tile again, or show every server.'),
+      h('div', { class: 'empty-actions' },
+        q ? h('button', { type: 'button', class: 'btn', onclick: clear }, 'Clear search') : null,
+        filtered ? h('button', { type: 'button', class: 'btn', onclick: showAll }, 'Show all servers') : null));
+  }
+
+  function onboardPanel() {
+    const step = (n, title, text) => h('li', {}, h('span', { class: 'n' }, String(n)), h('b', {}, title), h('p', {}, text));
+    const art = h('div', { class: 'onboard-art', 'aria-hidden': 'true' });
+    art.innerHTML = ONBOARD_ART;
+    return h('div', { class: 'panel onboard' }, art,
+      h('h2', {}, 'Add your first server'),
+      h('p', { class: 'onboard-lead' }, 'Server Dashboard watches your Linux servers over SSH. Add one and you get live metrics, containers, services, logs and alerts in one place.'),
+      h('ol', { class: 'onboard-steps' },
+        step(1, 'Connect', 'Enter the host, the user and an SSH key or password.'),
+        step(2, 'Watch', 'CPU, RAM, disks and containers refresh every 5 seconds.'),
+        step(3, 'Act', 'Open a terminal, restart containers and get alerts when something breaks.')),
+      h('div', { class: 'onboard-actions' },
+        h('button', { type: 'button', class: 'btn primary', onclick: () => openServerForm(null, [], []) }, icon('plus'), 'Add server'),
+        h('button', { type: 'button', class: 'btn', title: 'Add servers from an export file', onclick: importServers }, icon('importIcon'), 'Import from file')));
+  }
+
   search.addEventListener('input', build);
   updateStats();
   build();
   return {
     update(id) {
-      (prefs.view === 'list' ? rows : cards).get(id)?.update();
+      views().get(id)?.update();
       updateStats();
       scheduleBuild();
     },
-    destroy() { clearTimeout(reorderTimer); },
+    destroy() { clearTimeout(reorderTimer); tip.destroy(); },
+    hide() { tip.hide(); },
   };
 }
 
@@ -697,27 +899,19 @@ async function doAction(serverId, c, action, buttons) {
 
 const inlineKV = (pairs) => pairs.map(([k, v]) => h('span', {}, `${k} `, h('b', { class: 'num' }, v)));
 
-// Remember the last tab across servers and restarts (per-viewer convenience only).
-const TAB_KEY = 'detailTab';
+// Sections of a server page. Opening a server always starts on "server"; an open tab keeps its section while it stays open.
 const TABS = ['server', 'containers', 'metrics', 'services', 'files', 'network', 'security'];
 const RANGE_KEY = 'detailRange';
 // 'live' = the in-memory 5-second data of this session; others come from the on-disk history.
 const RANGES = [['live', 'Live 30m', 0], ['1h', '1h', 60], ['6h', '6h', 360], ['24h', '24h', 1440], ['7d', '7d', 10080]];
+// How the time picker shows each range, Datadog style: a short code and "Past …".
+const RANGE_TEXT = { live: ['30m', 'Past 30 minutes'], '1h': ['1h', 'Past 1 hour'], '6h': ['6h', 'Past 6 hours'], '24h': ['1d', 'Past 1 day'], '7d': ['7d', 'Past 7 days'] };
 function loadRange() {
   try {
     const r = getPref(RANGE_KEY);
     return RANGES.some(([k]) => k === r) ? r : 'live';
   } catch {
     return 'live';
-  }
-}
-function loadTab() {
-  try {
-    const t = getPref(TAB_KEY);
-    if (t === 'docker') return 'containers'; // tab renamed
-    return TABS.includes(t) ? t : 'server';
-  } catch {
-    return 'server';
   }
 }
 
@@ -836,14 +1030,25 @@ function detailView(id, root) {
     network: h('button', { type: 'button', class: 'page-tab', role: 'tab', id: 'tab-network', 'aria-controls': 'pane-network' }, 'Network'),
     security: h('button', { type: 'button', class: 'page-tab', role: 'tab', id: 'tab-security', 'aria-controls': 'pane-security' }, 'Security'),
   };
+  // An icon in front of each section name, to find the tab at a glance.
+  const TAB_ICONS = { server: 'server', containers: 'box', metrics: 'chart', services: 'cog', files: 'folder', network: 'globe', security: 'shield' };
+  for (const k of TABS) tabBtns[k].prepend(icon(TAB_ICONS[k]));
   const tabList = h('div', { class: 'page-tabs', role: 'tablist', 'aria-label': 'Server sections' }, TABS.map((k) => tabBtns[k]));
 
   // ---- Time range (applies to every chart on both tabs)
   let range = loadRange();
   let stored = null; // history.Result for the selected range
   let storedTimer = null;
-  const rangeBtns = RANGES.map(([key, label]) => h('button', { type: 'button', class: 'tab', 'data-range': key, onclick: () => setRange(key) }, label));
-  const rangePicker = h('div', { class: 'tabs range-picker', role: 'group', 'aria-label': 'Time range' }, rangeBtns);
+  // Time picker: a button with the range ("30m  Past 30 minutes  LIVE"), its menu lists the others.
+  const rangeShort = h('span', { class: 'tp-short' });
+  const rangeLabel = h('span', { class: 'tp-label' });
+  const rangeLive = h('span', { class: 'tp-live', title: 'Updates every 5 seconds' }, 'Live');
+  const rangePicker = h('button', { type: 'button', class: 'btn time-picker range-picker', 'aria-haspopup': 'menu' }, rangeShort, rangeLabel, rangeLive, icon('chevronDown'));
+  rangePicker.addEventListener('click', (e) => openMenu(e, rangePicker, RANGES.map(([key]) => ({
+    label: `${RANGE_TEXT[key][1]}${key === 'live' ? ' · live' : ''}`,
+    icon: key === range ? 'check' : 'blank',
+    action: () => setRange(key),
+  })), { below: true }));
   const rangeNote = h('span', { class: 'range-note muted' });
   async function loadStored() {
     const minutes = RANGES.find(([k]) => k === range)[2];
@@ -876,10 +1081,10 @@ function detailView(id, root) {
   function setRange(next) {
     range = next;
     setPref(RANGE_KEY, next);
-    rangeBtns.forEach((b) => {
-      b.classList.toggle('active', b.dataset.range === next);
-      b.setAttribute('aria-pressed', String(b.dataset.range === next));
-    });
+    rangeShort.textContent = RANGE_TEXT[next][0];
+    rangeLabel.textContent = RANGE_TEXT[next][1];
+    rangeLive.hidden = next !== 'live';
+    rangePicker.setAttribute('aria-label', `Time range: ${RANGE_TEXT[next][1]}`);
     clearInterval(storedTimer);
     stored = null;
     rangeNote.textContent = next === 'live' ? '5-second samples since the app started' : 'Loading…';
@@ -1088,10 +1293,9 @@ function detailView(id, root) {
     metrics: h('div', { class: 'panels', role: 'tabpanel', id: 'pane-metrics', 'aria-labelledby': 'tab-metrics' }, ...metrics.panels, dfP.el, logsP.el),
   };
 
-  let tab = loadTab();
+  let tab = 'server';
   function setTab(next) {
     tab = next;
-    setPref(TAB_KEY, next);
     for (const key of TABS) {
       const active = key === next;
       tabBtns[key].classList.toggle('active', active);
@@ -1120,6 +1324,7 @@ function detailView(id, root) {
 
   const updateSummary = (snap) => {
     const host = snap.host;
+    summary.classList.toggle('is-loading', isLoading(snap));
     const { cpu, mem, disk, docker } = tiles;
     cpu.value.textContent = fmtPct(host?.cpu);
     setMeter(cpu.bar, host?.cpu);
@@ -1316,7 +1521,7 @@ function applyTheme(mode, persist) {
   const root = document.documentElement;
   mode = explicitTheme(mode);
   root.dataset.theme = mode;
-  themeBtn.replaceChildren(icon(THEME_ICON[mode]));
+  themeBtn.replaceChildren(icon(THEME_ICON[mode]), h('span', { class: 'nav-label' }, mode === 'dark' ? 'Dark theme' : 'Light theme'));
   themeBtn.dataset.tip = THEME_HINT[mode];
   themeBtn.setAttribute('aria-label', `Theme: ${mode}`);
   try { localStorage.setItem('theme', mode); } catch {}
@@ -1343,11 +1548,27 @@ window.addEventListener('online', () => {
 });
 
 document.getElementById('alerts-btn').addEventListener('click', openAlertSettings);
-// Top bar: an icon in front of each action.
-for (const [btnId, name] of [['run-btn', 'zap'], ['clone-btn', 'copy'], ['snippets-btn', 'bookmark'], ['db-btn', 'disk'], ['activity-btn', 'clock'], ['alerts-btn', 'sliders']]) document.getElementById(btnId)?.prepend(icon(name));
+// Left menu: an icon in front of each item.
+for (const [btnId, name] of [['nav-overview', 'grid'], ['run-btn', 'zap'], ['clone-btn', 'copy'], ['snippets-btn', 'bookmark'], ['db-btn', 'disk'], ['activity-btn', 'clock'], ['alerts-btn', 'sliders'], ['nav-collapse', 'sidebar']]) document.getElementById(btnId)?.prepend(icon(name));
 // Notifications: a bell, crossed out when they are off.
 notifyToggle.parentElement.append(icon('bell'), icon('bellOff'));
 notifyToggle.parentElement.lastChild.classList.add('off');
+// The menu shows icons only by default (names as tooltips); the button expands or collapses it, remembered on this computer.
+document.getElementById('nav-collapse').addEventListener('click', () => {
+  const root = document.documentElement;
+  const collapsed = root.dataset.nav !== 'collapsed';
+  if (collapsed) root.dataset.nav = 'collapsed';
+  else delete root.dataset.nav;
+  try { localStorage.setItem('nav', collapsed ? 'collapsed' : 'expanded'); } catch {}
+});
+// The menu item of the section on screen is highlighted (a server's page belongs to Overview).
+const syncNav = () => {
+  const k = keyFromHash();
+  const id = k === BACKUP ? 'db-btn' : k === CLONE ? 'clone-btn' : 'nav-overview';
+  for (const el of document.querySelectorAll('.sidenav .nav-item')) el.classList.toggle('active', el.id === id);
+};
+window.addEventListener('hashchange', syncNav);
+syncNav();
 const syncNotifyTip = () => { notifyToggle.parentElement.dataset.tip = notifyToggle.checked ? 'Desktop notifications: on' : 'Desktop notifications: off'; };
 notifyToggle.addEventListener('change', syncNotifyTip);
 const currentServer = () => { const k = keyFromHash(); return k === 'overview' || k === BACKUP || k === CLONE ? '' : k; };

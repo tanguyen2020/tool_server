@@ -20,7 +20,7 @@ func IsDark(mode string) bool {
 // Background is the window colour shown before the page paints (matches --page in style.css).
 func Background(mode string) (r, g, b uint8) {
 	if IsDark(mode) {
-		return 13, 13, 13
+		return 13, 14, 16
 	}
-	return 241, 241, 238
+	return 244, 245, 247
 }
