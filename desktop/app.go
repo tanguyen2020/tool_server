@@ -169,7 +169,16 @@ func (a *App) Refresh(id string) { go a.mon.Collect(id) }
 // Reconnect connects to an unreachable server again now, instead of waiting for the next retry.
 func (a *App) Reconnect(id string) { go a.mon.Reconnect(id) }
 
-// NetworkBack is called when the computer's network comes back: reconnects every server at once.
+// SetOpenServers tells which servers have a tab open: only those, and the ones set to be always monitored, are
+// connected and polled. seq grows with each call (see Monitor.SetOpen).
+func (a *App) SetOpenServers(seq int64, ids []string) { a.mon.SetOpen(seq, ids) }
+
+// WatchServer monitors a server for a few minutes without opening its tab.
+func (a *App) WatchServer(id string) { go a.mon.Watch(id) }
+
+func (a *App) SetAlwaysMonitor(id string, on bool) error { return a.st.SetAlwaysMonitor(id, on) }
+
+// NetworkBack is called when the computer's network comes back: reconnects the monitored servers.
 func (a *App) NetworkBack() { go a.mon.ReconnectAll() }
 
 func (a *App) SetSettings(s store.Settings) error { return a.st.SetSettings(s) }

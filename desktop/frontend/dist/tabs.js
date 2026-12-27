@@ -12,11 +12,14 @@ export const CLONE = 'clone'; // the Clone containers tab
 export const hashFor = (key) => (key === 'overview' ? '#/' : key === BACKUP ? '#/backup' : key === CLONE ? '#/clone' : `#/server/${key}`);
 const isServer = (key) => key !== 'overview' && key !== BACKUP && key !== CLONE;
 
-export function createTabManager({ strip, host, create, describe, onActivate, onClose, confirmClose = async () => true, busy = () => false }) {
+export function createTabManager({ strip, host, create, describe, onActivate, onClose, onServers = () => {}, confirmClose = async () => true, busy = () => false }) {
   const tabs = new Map(); // key -> { key, root, view, used, pending: Set, events, scrollY }
   const order = ['overview'];
   let active = null;
   tabs.set('overview', { key: 'overview', root: null, view: null, used: 0, pending: new Set(), events: false, scrollY: 0 });
+
+  // Servers are connected while their tab is open.
+  const reportServers = () => onServers(order.filter(isServer));
 
   function mount(t) {
     if (t.view) return;
@@ -38,6 +41,7 @@ export function createTabManager({ strip, host, create, describe, onActivate, on
       const lru = candidates.find((k) => !busy(k)) || candidates[0];
       if (lru) close(lru);
     }
+    if (isServer(key)) reportServers();
   }
 
   // Opens a tab in the background (no switch).
@@ -83,6 +87,7 @@ export function createTabManager({ strip, host, create, describe, onActivate, on
     t.root?.remove();
     tabs.delete(key);
     order.splice(order.indexOf(key), 1);
+    if (isServer(key)) reportServers();
     onClose(key);
     if (active === key) {
       const next = [...tabs.values()].sort((a, b) => b.used - a.used)[0]?.key || 'overview';

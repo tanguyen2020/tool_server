@@ -420,6 +420,7 @@ export function cloneView(root, ctx) {
 
   return {
     update() {}, // server snapshots are read when a step needs them
+    show() { document.dispatchEvent(new CustomEvent('clone:shown')); },
     destroy() { detach?.(); offJobs(); },
     // Start a clone from this server (asks before dropping edits made for another one).
     async preset(serverId) {
@@ -452,8 +453,31 @@ function chooseStep(ctx) {
   const next = h('button', { type: 'button', class: 'btn primary', title: 'Reads the settings of the chosen containers from the source server' }, 'Next: Edit variables', icon('arrowRight'));
   let picked = new Set();
 
+  // The source is connected only while it is monitored: keep it so while this step is on screen.
+  const onScreen = () => list.isConnected && list.offsetParent !== null;
+  const watch = () => { if (src.value && onScreen()) call('WatchServer', src.value).catch(() => {}); };
+  let drawn = '';
+  const signature = () => JSON.stringify([src.value, snaps.get(src.value)?.status, containers().map((c) => [c.name, c.image, c.state, c.project])]);
+  const onSnapshot = (e) => {
+    if (!list.isConnected) { stop(); return; }
+    if (e.detail !== src.value) return;
+    if (snaps.get(src.value)?.status === 'idle') watch();
+    if (signature() !== drawn) renderList();
+  };
+  const renew = setInterval(() => { if (list.isConnected) watch(); else stop(); }, 30000);
+  const stop = () => { clearInterval(renew); document.removeEventListener('server:snapshot', onSnapshot); document.removeEventListener('clone:shown', watch); };
+  document.addEventListener('server:snapshot', onSnapshot);
+  document.addEventListener('clone:shown', watch);
+  const noContainers = () => {
+    const snap = snaps.get(src.value);
+    if (!snap || snap.status === 'idle' || snap.status === 'connecting') return 'Connecting to the source server…';
+    if (snap.status === 'offline') return `Cannot reach the source server: ${snap.error || 'no answer'}`;
+    return 'No containers on this server.';
+  };
+
   const containers = () => (snaps.get(src.value)?.docker?.containers || []).slice().sort((a, b) => a.name.localeCompare(b.name));
   function renderList() {
+    drawn = signature();
     const all = containers();
     const q = filter.value.trim().toLowerCase();
     const shown = all.filter((c) => !q || [c.name, c.image, c.project].some((v) => v?.toLowerCase().includes(q)));
@@ -464,7 +488,7 @@ function chooseStep(ctx) {
         h('span', { class: 'c-name' }, c.name), h('span', { class: 'c-image' }, c.image),
         h('span', { class: `clone-state ${c.state === 'running' ? 'good' : ''}` }, c.state),
         c.project ? h('span', { class: 'muted', title: 'Started by Docker Compose: it is copied as a plain container' }, `compose: ${c.project}`) : '');
-    }) : [h('div', { class: 'empty' }, !src.value ? 'Choose the source server first.' : all.length ? 'No container matches.' : 'No containers on this server (or it is not connected).')]));
+    }) : [h('div', { class: 'empty' }, !src.value ? 'Choose the source server first.' : all.length ? 'No container matches.' : noContainers())]));
     sync();
   }
   function sync() {
@@ -474,7 +498,7 @@ function chooseStep(ctx) {
     next.disabled = !src.value || !dst.value || same || !picked.size;
   }
   // A new source starts with nothing ticked: the containers to copy are picked one by one (or with the quick buttons).
-  const pickNone = () => { picked = new Set(); renderList(); };
+  const pickNone = () => { picked = new Set(); watch(); renderList(); };
   src.el.addEventListener('change', pickNone);
   dst.el.addEventListener('change', sync);
   filter.addEventListener('input', renderList);
@@ -493,6 +517,7 @@ function chooseStep(ctx) {
     msg);
   if (draft && draft.sourceId === src.value) {
     picked = new Set(draft.source.specs.map((x) => x.name));
+    watch();
     renderList();
   } else pickNone();
 

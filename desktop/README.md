@@ -8,6 +8,10 @@ Built with Go + Wails; the plain-JS UI is embedded in a single `.exe` (~12 MB) a
 - **Overview** in three views, switched with *Cards / List / Host map*: compact cards of equal height (issues on one line with "+N"),
   a dense sortable list (one row per server: status, CPU / RAM / fullest disk, load, uptime, containers, issues),
   or a **host map** (one tile per server filled green → red by CPU, RAM, fullest disk or load per core; hover for details).
+  The app connects to a server **when you open it**; the others show *Not connected*. Closing its tab stops the monitoring after about
+  4 minutes, and the SSH connection closes once nothing uses it (terminal, log, port forward, transfer, backup, clone).
+  Turn on **Always monitor** (right-click a server, or its form) for the ones to watch from the start of the app, with alerts and history
+  even while their tab is closed.
   With no server yet it shows a short welcome with *Add server* and *Import from file*; servers still connecting show
   placeholder bars until their first metrics arrive.
   Sort by *Problems first* (unreachable servers, alerts, container issues, expiring certificates, then reboot / updates),
@@ -119,7 +123,7 @@ Built with Go + Wails; the plain-JS UI is embedded in a single `.exe` (~12 MB) a
   Prettify JSON, wrap/time toggles, resizable or maximized panel, pause, save to file, auto-resume after a restart;
   **Inspect** view of `docker inspect` (general info, state/health, resources, ports, networks, mounts, env, labels, raw JSON),
   with env values that look like credentials masked until revealed.
-- **Windows notifications** when a server becomes unreachable / comes back, a container stops without you stopping it, becomes unhealthy / healthy again, starts restarting in a loop or is killed for lack of memory, or a threshold alert fires / resolves.
+- **Windows notifications** (for servers that are open or always monitored) when a server becomes unreachable / comes back, a container stops without you stopping it, becomes unhealthy / healthy again, starts restarting in a loop or is killed for lack of memory, or a threshold alert fires / resolves.
 - **Built-in terminal** (xterm.js): `>_ Terminal` opens a shell on the server and **Exec** opens one inside a container
   (`docker exec -it`, bash or sh), both on the SSH connection the dashboard already holds — no second login.
   Logs and terminals share the bottom panel as tabs (like VS Code); they keep running while collapsed or in another server tab.
@@ -275,8 +279,10 @@ download releases.
 
 ## Performance
 
-- **One long-lived SSH connection** per server and **one command per cycle** (reads `/proc`, `df`, `docker ps`, `docker stats`).
+- **One long-lived SSH connection** per open or always monitored server and **one command per cycle** (reads `/proc`, `df`, `docker ps`, `docker stats`).
 - Polls every 5 seconds while the window is visible, **every 30 seconds when minimized**; the UI stops rendering while hidden.
+- After a failure the app retries after 3 s, then less and less often (at most 1 minute apart; 1 to 15 minutes when the sign-in is refused,
+  so that fail2ban does not block the address). *Reconnect* tries at once.
 - Servers are collected independently, so a slow or hung server never delays the others.
 - WebView2 runs without GPU acceleration (`WebviewGpuIsDisabled`) to save memory.
 - Measured with one server: about **160 MB** private memory in total (Go ~55 MB, WebView2 ~105 MB).

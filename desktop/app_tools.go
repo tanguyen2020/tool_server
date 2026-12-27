@@ -327,6 +327,7 @@ type exportServer struct {
 	PrivateKeyPath string `json:"privateKeyPath,omitempty"`
 	UseSudo        bool   `json:"useSudo"`
 	JumpID         string `json:"jumpId,omitempty"`
+	AlwaysMonitor  bool   `json:"alwaysMonitor,omitempty"`
 }
 
 type exportFile struct {
@@ -351,7 +352,7 @@ func (a *App) ExportServers() (string, error) {
 	out := exportFile{Format: exportFormat, ExportedAt: time.Now().Format(time.RFC3339),
 		Note: "No passwords or private keys are included: enter them again after importing.", Snippets: a.st.Snippets()}
 	for _, s := range a.st.List() {
-		out.Servers = append(out.Servers, exportServer{s.ID, s.Name, s.Group, s.Host, s.Port, s.Username, s.AuthType, s.PrivateKeyPath, s.UseSudo, s.JumpID})
+		out.Servers = append(out.Servers, exportServer{s.ID, s.Name, s.Group, s.Host, s.Port, s.Username, s.AuthType, s.PrivateKeyPath, s.UseSudo, s.JumpID, s.AlwaysMonitor})
 	}
 	b, _ := json.MarshalIndent(out, "", "  ")
 	if err := os.WriteFile(file, b, 0o600); err != nil {
@@ -387,7 +388,7 @@ func (a *App) ImportServers() (ImportResult, error) {
 	newIDs := map[string]string{} // id in the file -> new id
 	for _, s := range in.Servers {
 		srv, err := a.st.AddImported(store.Server{Name: s.Name, Group: s.Group, Host: s.Host, Port: s.Port, Username: s.Username,
-			AuthType: s.AuthType, PrivateKeyPath: s.PrivateKeyPath, UseSudo: s.UseSudo})
+			AuthType: s.AuthType, PrivateKeyPath: s.PrivateKeyPath, UseSudo: s.UseSudo, AlwaysMonitor: s.AlwaysMonitor})
 		if err != nil {
 			res.Skipped = append(res.Skipped, s.Name)
 			continue

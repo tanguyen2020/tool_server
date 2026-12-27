@@ -29,6 +29,8 @@ type Server struct {
 	UseSudo        bool   `json:"useSudo"`
 	HostKey        string `json:"hostKey,omitempty"`
 	JumpID         string `json:"jumpId,omitempty"` // reached through this saved server (bastion), like ssh -J
+	// AlwaysMonitor connects from the start of the app and keeps watching; other servers connect when opened.
+	AlwaysMonitor bool `json:"alwaysMonitor,omitempty"`
 	// The fields below are always stored encrypted.
 	Password   string `json:"password,omitempty"`
 	PrivateKey string `json:"privateKey,omitempty"`
@@ -48,6 +50,7 @@ type ServerInfo struct {
 	UseSudo        bool   `json:"useSudo"`
 	HostKey        string `json:"hostKey,omitempty"`
 	JumpID         string `json:"jumpId,omitempty"`
+	AlwaysMonitor  bool   `json:"alwaysMonitor"`
 	HasPassword    bool   `json:"hasPassword"`
 	HasPrivateKey  bool   `json:"hasPrivateKey"`
 	HasPassphrase  bool   `json:"hasPassphrase"`
@@ -65,6 +68,7 @@ type Input struct {
 	PrivateKeyPath string `json:"privateKeyPath"`
 	UseSudo        bool   `json:"useSudo"`
 	JumpID         string `json:"jumpId"`
+	AlwaysMonitor  bool   `json:"alwaysMonitor"`
 	Password       string `json:"password"`
 	PrivateKey     string `json:"privateKey"`
 	Passphrase     string `json:"passphrase"`
@@ -193,7 +197,7 @@ func (s *Store) Get(id string) (Server, bool) {
 func ToPublic(s Server) ServerInfo {
 	return ServerInfo{
 		ID: s.ID, Name: s.Name, Group: s.Group, Host: s.Host, Port: s.Port, Username: s.Username,
-		AuthType: s.AuthType, PrivateKeyPath: s.PrivateKeyPath, UseSudo: s.UseSudo, HostKey: s.HostKey, JumpID: s.JumpID,
+		AuthType: s.AuthType, PrivateKeyPath: s.PrivateKeyPath, UseSudo: s.UseSudo, HostKey: s.HostKey, JumpID: s.JumpID, AlwaysMonitor: s.AlwaysMonitor,
 		HasPassword: s.Password != "", HasPrivateKey: s.PrivateKey != "", HasPassphrase: s.Passphrase != "",
 	}
 }
@@ -254,6 +258,7 @@ func normalize(in Input, existing Server) (Server, error) {
 	s.AuthType = in.AuthType
 	s.PrivateKeyPath = strings.TrimSpace(in.PrivateKeyPath)
 	s.JumpID = in.JumpID
+	s.AlwaysMonitor = in.AlwaysMonitor
 	if s.Port == 0 {
 		s.Port = 22
 	}
@@ -396,6 +401,23 @@ func (s *Store) nameLocked(id string) string {
 		}
 	}
 	return id
+}
+
+// SetAlwaysMonitor turns monitoring from the start of the app on or off for a server.
+func (s *Store) SetAlwaysMonitor(id string, on bool) error {
+	s.mu.Lock()
+	i := slices.IndexFunc(s.servers, func(x Server) bool { return x.ID == id })
+	if i < 0 {
+		s.mu.Unlock()
+		return errors.New("server not found")
+	}
+	s.servers[i].AlwaysMonitor = on
+	err := s.saveLocked()
+	s.mu.Unlock()
+	if err == nil {
+		s.emit(id)
+	}
+	return err
 }
 
 func (s *Store) SetHostKey(id, hostKey string) {

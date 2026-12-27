@@ -4,6 +4,7 @@ package monitor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -25,8 +26,12 @@ const (
 	loopWindow     = 10 * time.Minute
 	loopRestarts   = 3 // restarts within loopWindow that count as a restart loop
 	maintRetry     = 10 * time.Minute
-	rebootTimeout  = 15 * time.Minute // a rebooting server that is not back by then raises an alert
-	wakeGap        = time.Minute      // a polling pause this much longer than expected means the computer slept
+	rebootTimeout  = 15 * time.Minute       // a rebooting server that is not back by then raises an alert
+	wakeGap        = time.Minute            // a polling pause this much longer than expected means the computer slept
+	watchLease     = 4 * time.Minute        // a server stays monitored this long after its tab is closed
+	idleClose      = time.Minute            // an unmonitored server's connection closes after this long without use
+	connectStagger = 200 * time.Millisecond // between servers when many connect at once
+	retrySoon      = 4 * time.Second        // second try after a single failed collection
 )
 
 type Point struct {
@@ -133,6 +138,11 @@ type Monitor struct {
 	inspect    map[string]map[string]inspectInfo // server -> container id -> PID / network mode
 	evSince    map[string]int64                  // server -> next docker events --since (server clock)
 
+	// Which servers are monitored (see wantedLocked). The others have no SSH connection and show as "idle".
+	open    map[string]bool      // their tab is open
+	openSeq int64                // newest SetOpen call applied
+	lease   map[string]time.Time // monitored until then: tab just closed, or used by the Clone page
+
 	visible bool
 	wake    chan struct{}
 }
@@ -146,6 +156,7 @@ func New(st *store.Store, pool *sshpool.Pool) *Monitor {
 		maint:  map[string]*hostinfo.Maintenance{}, maintAt: map[string]time.Time{}, maintRun: map[string]bool{}, reboots: map[string]*rebootState{}, certWarn: loadCertNotes(st.Dir()),
 		restarts: map[string]map[string]int{}, restartsAt: map[string]time.Time{}, restartLog: map[string]map[string][]time.Time{},
 		inspect: map[string]map[string]inspectInfo{}, evSince: map[string]int64{},
+		open: map[string]bool{}, lease: map[string]time.Time{},
 	}
 	st.OnChange(m.onServerChange)
 	return m
@@ -167,6 +178,8 @@ func (m *Monitor) onServerChange(id string) {
 		delete(m.restartLog, id)
 		delete(m.inspect, id)
 		delete(m.evSince, id)
+		delete(m.open, id)
+		delete(m.lease, id)
 	}
 	m.mu.Unlock()
 	if !exists {
@@ -174,6 +187,111 @@ func (m *Monitor) onServerChange(id string) {
 		return
 	}
 	go m.Collect(id)
+}
+
+// wantedLocked tells whether a server is monitored: always (its own setting), while its tab is open and a few
+// minutes after, and until a reboot asked from the app has ended.
+func (m *Monitor) wantedLocked(srv store.Server) bool {
+	return srv.AlwaysMonitor || m.open[srv.ID] || m.reboots[srv.ID] != nil || time.Now().Before(m.lease[srv.ID])
+}
+
+func (m *Monitor) wanted(id string) bool {
+	srv, ok := m.st.Get(id)
+	if !ok {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.wantedLocked(srv)
+}
+
+// SetOpen sets the servers whose tab is open: new ones connect now, closed ones stay monitored for watchLease.
+// Calls can arrive out of order: one with an older seq is ignored.
+func (m *Monitor) SetOpen(seq int64, ids []string) {
+	m.mu.Lock()
+	if seq < m.openSeq {
+		m.mu.Unlock()
+		return
+	}
+	m.openSeq = seq
+	next := map[string]bool{}
+	var opened []string
+	for _, id := range ids {
+		next[id] = true
+		if !m.open[id] {
+			opened = append(opened, id)
+		}
+	}
+	for id := range m.open {
+		if !next[id] {
+			m.lease[id] = time.Now().Add(watchLease)
+		}
+	}
+	m.open = next
+	m.mu.Unlock()
+	for _, id := range opened {
+		go m.Reconnect(id)
+	}
+}
+
+// Watch monitors a server for the next few minutes without a tab (the Clone page lists its containers).
+func (m *Monitor) Watch(id string) {
+	was := m.wanted(id)
+	m.mu.Lock()
+	m.lease[id] = time.Now().Add(watchLease)
+	m.mu.Unlock()
+	if !was {
+		m.Reconnect(id)
+	}
+}
+
+// releaseUnwanted turns servers that are no longer monitored idle and closes connections nothing uses.
+func (m *Monitor) releaseUnwanted() {
+	var idle []*Snapshot
+	for _, srv := range m.st.List() {
+		m.mu.Lock()
+		if last := m.snaps[srv.ID]; last != nil && last.Status != "idle" && !m.wantedLocked(srv) {
+			snap := &Snapshot{ID: srv.ID, Name: srv.Name, Status: "idle", UpdatedAt: time.Now().UnixMilli()}
+			m.snaps[srv.ID] = snap
+			// Start afresh next time: rates, alerts and restart counts must not span the pause.
+			delete(m.prev, srv.ID)
+			delete(m.fails, srv.ID)
+			delete(m.alerts, srv.ID)
+			delete(m.restarts, srv.ID)
+			delete(m.restartsAt, srv.ID)
+			delete(m.restartLog, srv.ID)
+			delete(m.inspect, srv.ID)
+			delete(m.evSince, srv.ID)
+			delete(m.lease, srv.ID)
+			idle = append(idle, snap)
+		}
+		m.mu.Unlock()
+	}
+	for _, snap := range idle {
+		m.OnSnapshot(snap)
+	}
+	m.pool.CloseIdle(idleClose, m.wanted)
+}
+
+// collectWanted collects every monitored server. Servers that are not connected yet start one after another,
+// so that many logins do not hit the network (or a shared jump host) at the same moment.
+func (m *Monitor) collectWanted(run func(id string), stagger func(last *Snapshot) bool) {
+	var delay time.Duration
+	for _, srv := range m.st.List() {
+		m.mu.Lock()
+		wanted, last := m.wantedLocked(srv), m.snaps[srv.ID]
+		m.mu.Unlock()
+		if !wanted {
+			continue
+		}
+		id := srv.ID
+		if !stagger(last) {
+			go run(id)
+			continue
+		}
+		time.AfterFunc(delay, func() { run(id) })
+		delay += connectStagger
+	}
 }
 
 // Run loops until ctx is cancelled. Each server is collected independently,
@@ -188,9 +306,8 @@ func (m *Monitor) Run(ctx context.Context) {
 			m.pool.CheckAll()
 		}
 		last = now
-		for _, s := range m.st.List() {
-			go m.Collect(s.ID)
-		}
+		m.releaseUnwanted()
+		m.collectWanted(m.Collect, func(last *Snapshot) bool { return last == nil || last.Status == "idle" })
 		m.mu.Lock()
 		interval := idleInterval
 		if m.visible {
@@ -302,20 +419,27 @@ func (m *Monitor) Reconnect(id string) {
 }
 
 // ReconnectAll is for when the network is back or the computer wakes up: drops the connections that
-// died meanwhile, clears the retry delays and collects every server at once.
+// died meanwhile, clears the retry delays and collects every monitored server.
 func (m *Monitor) ReconnectAll() {
 	m.pool.CheckAll()
-	for _, s := range m.st.List() {
-		go m.collect(s.ID, true)
-	}
+	m.collectWanted(func(id string) { m.collect(id, true) }, func(*Snapshot) bool { return true })
 }
 
+// Collect refreshes a monitored server now (does nothing for the others: they stay disconnected).
 func (m *Monitor) Collect(id string) { m.collect(id, false) }
 
 // collect fetches one server's snapshot. When one is already running, queue runs another right after it
 // (an explicit request must not be lost behind a collection that is stuck on a dead connection).
 func (m *Monitor) collect(id string, queue bool) {
+	srv, ok := m.st.Get(id)
+	if !ok {
+		return
+	}
 	m.mu.Lock()
+	if !m.wantedLocked(srv) {
+		m.mu.Unlock()
+		return
+	}
 	if m.inFlight[id] {
 		if queue {
 			m.again[id] = true
@@ -324,6 +448,12 @@ func (m *Monitor) collect(id string, queue bool) {
 		return
 	}
 	m.inFlight[id] = true
+	var connecting *Snapshot
+	if s := m.snaps[id]; s == nil || s.Status == "idle" {
+		connecting = &Snapshot{ID: id, Name: srv.Name, Status: "connecting", UpdatedAt: time.Now().UnixMilli()}
+		m.snaps[id] = connecting
+	}
+	offline := m.snaps[id].Status == "offline"
 	prev := m.prev[id]
 	opts := scriptOpts{
 		inspect:     time.Since(m.restartsAt[id]) >= restartsEvery,
@@ -349,15 +479,17 @@ func (m *Monitor) collect(id string, queue bool) {
 		}
 	}()
 
-	srv, ok := m.st.Get(id)
-	if !ok {
-		return
+	if connecting != nil {
+		m.OnSnapshot(connecting)
 	}
 	var snap *Snapshot
 	var cur *raw
 	var events []Event
 	conn, err := m.pool.Get(id)
 	if err == nil {
+		if offline && conn.Waiting() {
+			return // already shown as unreachable, and the next attempt is not due yet
+		}
 		var res sshpool.Result
 		res, err = conn.Exec(context.Background(), script(sshpool.DockerBin(srv), opts), collectTimeout)
 		if err == nil {
@@ -365,14 +497,25 @@ func (m *Monitor) collect(id string, queue bool) {
 		}
 	}
 	m.mu.Lock()
-	if _, still := m.st.Get(id); !still {
+	if now, still := m.st.Get(id); !still || !m.wantedLocked(now) {
 		m.mu.Unlock()
 		return
 	}
 	last := m.snaps[id]
 	if err != nil {
+		wasOnline := last != nil && last.Status == "online"
+		if wasOnline && errors.Is(err, sshpool.ErrSessionLimit) {
+			m.mu.Unlock() // connected, only no session free for the metrics: try again next time
+			return
+		}
 		delete(m.prev, id)
 		m.fails[id]++
+		// One failure is often a short network drop or a busy moment: try again before calling the server offline.
+		if wasOnline && m.fails[id] == 1 && m.reboots[id] == nil {
+			m.mu.Unlock()
+			time.AfterFunc(retrySoon, func() { m.Collect(id) })
+			return
+		}
 		snap = &Snapshot{ID: id, Name: srv.Name, Status: "offline", Error: err.Error(), UpdatedAt: time.Now().UnixMilli()}
 		if last != nil {
 			snap.Host, snap.Docker = last.Host, last.Docker
@@ -656,7 +799,10 @@ func (m *Monitor) All() InitData {
 	for _, s := range m.st.List() {
 		snap := m.snaps[s.ID]
 		if snap == nil {
-			snap = &Snapshot{ID: s.ID, Name: s.Name, Status: "connecting"}
+			snap = &Snapshot{ID: s.ID, Name: s.Name, Status: "idle"}
+			if m.wantedLocked(s) {
+				snap.Status = "connecting"
+			}
 		}
 		out.Snapshots = append(out.Snapshots, snap)
 		out.History[s.ID] = append([]Point(nil), m.history[s.ID]...)

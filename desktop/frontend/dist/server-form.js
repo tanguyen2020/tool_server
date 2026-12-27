@@ -21,6 +21,7 @@ function values() {
   const data = Object.fromEntries(new FormData(form));
   data.jumpId = form.jumpId.value;
   data.useSudo = form.useSudo.checked;
+  data.alwaysMonitor = form.alwaysMonitor.checked;
   data.port = Number(data.port || 22);
   data.id = editing?.id || '';
   return data;
@@ -47,6 +48,7 @@ export function openServerForm(server = null, groups = [], servers = []) {
   if (server) {
     for (const k of ['name', 'group', 'host', 'port', 'username', 'authType', 'privateKeyPath']) form[k].value = server[k] ?? '';
     form.useSudo.checked = !!server.useSudo;
+    form.alwaysMonitor.checked = !!server.alwaysMonitor;
     form.jumpId.value = server.jumpId || '';
     if (server.hasPrivateKey) form.privateKey.placeholder = '(saved — leave empty to keep)';
     if (server.hasPassword) form.password.placeholder = '(saved)';

@@ -149,7 +149,8 @@ the SSH agent, or a password. Click **Test connection**, then **Save**. To reach
 
 ## Security
 
-- **No agent and no open ports on the servers.** Everything runs over SSH. The app keeps one connection per server and runs one
+- **No agent and no open ports on the servers.** Everything runs over SSH. The app connects when you open a server (or at start, for the
+  ones set to *Always monitor*), keeps one connection per server and runs one
   read-only command every 5 seconds, or every 30 seconds while minimized.
 - **Host keys are trusted on first use.** If a host key changes later, the app refuses to connect, which protects against man-in-the-middle attacks.
 - **Secrets are encrypted at rest.** Passwords and private keys are encrypted with Windows DPAPI, so only your Windows account can

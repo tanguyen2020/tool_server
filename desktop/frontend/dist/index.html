@@ -74,6 +74,8 @@
       <p class="hint" id="secret-hint" hidden>Leave secret fields empty to keep the saved values.</p>
       <div class="form-section">Options</div>
       <label class="check"><input type="checkbox" name="useSudo"> Run docker with <code>sudo -n</code> (when the user is not in the docker group)</label>
+      <label class="check"><input type="checkbox" name="alwaysMonitor"> Always monitor</label>
+      <p class="hint">Connects when the app starts, and sends alerts even while the server's tab is closed. Otherwise the app connects when you open the server.</p>
       <label>Connect through (jump host / bastion)
         <select name="jumpId"><option value="">Direct connection</option></select>
         <span class="hint">For servers only reachable through another saved server, like <code>ssh -J</code>.</span>

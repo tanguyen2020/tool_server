@@ -47,7 +47,7 @@ export function openRunMany(servers, snaps, preselect = []) {
           const cb = h('input', { type: 'checkbox', checked: selected.has(s.id) });
           cb.addEventListener('change', () => { cb.checked ? selected.add(s.id) : selected.delete(s.id); renderServers(); });
           const st = snaps.get(s.id)?.status || 'connecting';
-          return h('label', { class: 'check rm-server' }, cb, h('span', { class: `dot ${st === 'online' ? 'good' : st === 'offline' ? 'critical' : 'warning'}` }), s.name,
+          return h('label', { class: 'check rm-server' }, cb, h('span', { class: `dot ${st === 'online' ? 'good' : st === 'offline' ? 'critical' : st === 'idle' ? '' : 'warning'}` }), s.name,
             h('span', { class: 'muted' }, ` ${s.username}@${s.host}`));
         }));
     }));

@@ -71,6 +71,7 @@ export function statusChip(status) {
     online: ['good', 'Online'],
     offline: ['critical', 'Offline'],
     connecting: ['', 'Connecting'],
+    idle: ['', 'Not connected'],
     rebooting: ['warning', 'Rebooting…'],
     running: ['good', 'Running'],
     restarting: ['warning', 'Restarting'],

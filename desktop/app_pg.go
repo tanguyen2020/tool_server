@@ -30,14 +30,11 @@ import (
 type sshHost struct{ conn *sshpool.Conn }
 
 func (h sshHost) Run(ctx context.Context, cmd string, stdin io.Reader, stdout, stderr io.Writer) error {
-	client, err := h.conn.Client()
+	sess, release, err := h.conn.Session()
 	if err != nil {
 		return err
 	}
-	sess, err := client.NewSession()
-	if err != nil {
-		return fmt.Errorf("cannot open SSH session: %w", err)
-	}
+	defer release()
 	defer sess.Close()
 	sess.Stdin, sess.Stdout, sess.Stderr = stdin, stdout, stderr
 	if err := sess.Start(cmd); err != nil {

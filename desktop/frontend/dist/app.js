@@ -71,6 +71,7 @@ function onSnapshot(snap) {
   onLogsSnapshot(snap);
   // Only the visible tab renders; hidden tabs catch up when shown.
   tabs?.notify(snap.id);
+  document.dispatchEvent(new CustomEvent('server:snapshot', { detail: snap.id }));
 }
 
 // Per-container CPU/RAM over time; every series array stays aligned with `t` (null = no sample).
@@ -120,6 +121,13 @@ function pushContainerHistory(snap) {
 
 const fmtMem = (v) => fmtBytes(v).replace('.0 ', ' ');
 
+// Tells the backend which servers to connect: the ones with an open tab (calls may overtake each other, hence the number).
+let openSeq = 0;
+function setOpenServers(ids) {
+  openSeq = Math.max(openSeq + 1, Date.now());
+  call('SetOpenServers', openSeq, ids).catch((e) => toast(e.message, true));
+}
+
 async function boot() {
   const data = await call('Init');
   state.servers = new Map(data.servers.map((s) => [s.id, s]));
@@ -146,6 +154,7 @@ async function boot() {
     describe: describeTab,
     onActivate: (key) => setDockServer(key === BACKUP || key === CLONE ? 'overview' : key),
     onClose: (key) => closeDockServer(key),
+    onServers: setOpenServers,
     busy: (key) => dockTerminalCount(key) > 0,
     confirmClose: async (key) => {
       const n = dockTerminalCount(key);
@@ -156,6 +165,7 @@ async function boot() {
   // Every start begins with the Overview only; server tabs from the last session are not restored.
   try { localStorage.removeItem('openTabs'); } catch {}
   if (location.hash !== '#/') history.replaceState(null, '', '#/');
+  setOpenServers([]); // the page may have been reloaded with tabs open
   tabs.activate('overview');
 
   on('snapshot', onSnapshot);
@@ -205,12 +215,26 @@ function describeTab(key) {
     dot: snap.status === 'online' ? 'good' : snap.status === 'offline' ? 'critical' : snap.status === 'rebooting' ? 'warning' : '',
     badge: issues ? `${issues} issue${issues > 1 ? 's' : ''}` : '',
     badgeTitle: `${issues} alert${issues > 1 ? 's' : ''} or container issue${issues > 1 ? 's' : ''}`,
-    tooltip: [cfg?.name, snap.host?.hostname !== cfg?.name && snap.host?.hostname, `${cfg?.username}@${cfg?.host}`, snap.status || 'connecting'].filter(Boolean).join(' · '),
+    tooltip: [cfg?.name, snap.host?.hostname !== cfg?.name && snap.host?.hostname, `${cfg?.username}@${cfg?.host}`, snap.status === 'idle' ? 'not connected' : snap.status || 'connecting'].filter(Boolean).join(' · '),
   };
 }
 
 const groupsList = () => [...new Set([...state.servers.values()].map((s) => s.group).filter(Boolean))].sort();
 const diskRoot = (host) => host?.disks?.find((d) => d.mount === '/') || host?.disks?.[0];
+
+async function toggleAlwaysMonitor(id) {
+  const s = state.servers.get(id);
+  if (!s) return;
+  try {
+    await call('SetAlwaysMonitor', id, !s.alwaysMonitor);
+    toast(s.alwaysMonitor ? `${s.name} now connects only when you open it` : `${s.name} is always monitored, with alerts`);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+const alwaysMonitorItem = (id) => (state.servers.get(id)?.alwaysMonitor
+  ? { label: 'Stop always monitoring', icon: 'eye', title: 'Connect only when the server is opened', action: () => toggleAlwaysMonitor(id) }
+  : { label: 'Always monitor', icon: 'eye', title: 'Connect when the app starts and send alerts even while the tab is closed', action: () => toggleAlwaysMonitor(id) });
 
 async function removeServer(id) {
   const s = state.servers.get(id);
@@ -336,6 +360,7 @@ const serverMenu = (id) => [
     : []),
   { label: 'Open', icon: 'arrowRight', action: () => { location.hash = hashFor(id); } },
   { label: 'Open in new tab', icon: 'forward', action: () => tabs.open(id) },
+  alwaysMonitorItem(id),
   { label: 'Edit connection…', icon: 'edit', action: () => openServerForm(state.servers.get(id), groupsList(), [...state.servers.values()]) },
   { sep: true },
   { label: 'Reboot server…', icon: 'power', danger: true, disabled: state.snaps.get(id)?.status !== 'online', action: () => rebootServer(id) },
@@ -344,6 +369,10 @@ const serverMenu = (id) => [
 
 // No metrics yet: the first collection is still running. Shown as placeholder bars, not as dashes or "No issues".
 const isLoading = (snap) => !snap.host && (!snap.status || snap.status === 'connecting');
+// Not monitored now: the app connects when the server is opened.
+const isIdle = (snap) => snap.status === 'idle';
+const IDLE_TEXT = 'Open to connect';
+const watchMark = (cfg) => (cfg.alwaysMonitor ? h('span', { class: 'watch-mark', title: 'Always monitored', 'aria-label': 'Always monitored' }, icon('eye')) : '');
 const sk = (cls = '') => h('span', { class: `sk ${cls}`, 'aria-hidden': 'true' });
 
 function serverCard(id) {
@@ -375,13 +404,14 @@ function serverCard(id) {
     const loading = isLoading(snap);
     el.classList.toggle('offline', snap.status === 'offline' || snap.status === 'rebooting');
     el.classList.toggle('is-loading', loading);
-    name.replaceChildren(cfg.name, hostLabel(cfg, host));
+    el.classList.toggle('idle', isIdle(snap));
+    name.replaceChildren(cfg.name, hostLabel(cfg, host), watchMark(cfg));
     name.title = host?.hostname && host.hostname !== cfg.name ? `${cfg.name} · ${host.hostname}` : cfg.name;
     sub.textContent = serverSub(cfg, host);
     sub.title = `${cfg.username}@${cfg.host}:${cfg.port}${host?.os ? ` · ${host.os}` : ''}`;
     chipSlot.replaceChildren(statusChip(snap.status));
     const issues = serverIssues(snap);
-    issuesRow.replaceChildren(...(loading ? [sk('sk-wide')] : issues.length ? issueChips(issues, 2) : [h('span', { class: 'muted ok-line' }, '✓ No issues')]));
+    issuesRow.replaceChildren(...(loading ? [sk('sk-wide')] : isIdle(snap) ? [h('span', { class: 'muted small' }, IDLE_TEXT)] : issues.length ? issueChips(issues, 2) : [h('span', { class: 'muted ok-line' }, '✓ No issues')]));
     cpuLbl.textContent = host ? `CPU · ${host.cores} cores` : 'CPU';
     cpuVal.textContent = fmtPct(host?.cpu);
     setMeter(cpuM, host?.cpu);
@@ -426,13 +456,14 @@ function serverRow(id) {
     tr.classList.toggle('offline', snap.status === 'offline' || snap.status === 'rebooting');
     tr.classList.toggle('row-issue', issues.some((i) => i.level === 'critical'));
     tr.classList.toggle('is-loading', loading);
+    tr.classList.toggle('idle', isIdle(snap));
     const pctCell = (pct, label, title) => (loading ? h('td', { class: 'num' }, sk(), sk('sk-sm'))
       : h('td', { class: 'num', title }, h('div', { class: 'cell-pct' }, h('span', {}, fmtPct(pct, 0)), miniMeter(pct)), label ? h('div', { class: 'muted small' }, label) : ''));
     const skCell = (td) => (loading ? h('td', { class: 'num' }, sk('sk-short')) : td);
     const badContainers = (d?.containers || []).filter(hasIssue).length;
     tr.replaceChildren(
       h('td', {}, statusChip(snap.status)),
-      h('td', { class: 'srv-name' }, h('div', { class: 'srv-title', title: host?.hostname || '' }, cfg.name, hostLabel(cfg, host)), h('div', { class: 'muted small srv-sub', title: `${cfg.username}@${cfg.host}:${cfg.port}` }, serverSub(cfg, host))),
+      h('td', { class: 'srv-name' }, h('div', { class: 'srv-title', title: host?.hostname || '' }, cfg.name, hostLabel(cfg, host), watchMark(cfg)), h('div', { class: 'muted small srv-sub', title: `${cfg.username}@${cfg.host}:${cfg.port}` }, serverSub(cfg, host))),
       pctCell(host?.cpu, host ? `${host.cores} cores` : '', 'CPU'),
       pctCell(host?.mem.pct, host ? `${fmtBytes(host.mem.used, 0)} / ${fmtBytes(host.mem.total, 0)}` : '', 'RAM'),
       pctCell(disk?.pct, disk ? `${disk.mount} · ${fmtBytes(disk.size, 0)}` : '', 'Fullest disk'),
@@ -498,6 +529,7 @@ function mapTooltip() {
           ...row('', 'Containers', d ? (d.available ? `${d.running} / ${d.total} running` : 'error') : '–'),
           ...row('', 'Up', fmtUptime(host.uptime))) : (snap.error ? h('div', { class: 'small crit-text hm-tip-err' }, snap.error) : ''),
         isLoading(snap) ? h('div', { class: 'muted small' }, 'Collecting the first metrics…')
+          : isIdle(snap) ? h('div', { class: 'muted small' }, IDLE_TEXT)
           : issues.length ? h('div', { class: 'card-chips' }, ...issueChips(issues, 4)) : h('div', { class: 'ok-line hm-tip-ok' }, '✓ No issues'),
       );
       el.hidden = false;
@@ -543,7 +575,7 @@ function serverTile(id, getFill, tip) {
     const v = snap.status === 'online' ? fill.value(snap.host) : null;
     const issues = serverIssues(snap);
     nameEl.textContent = cfg.name;
-    valEl.textContent = v != null ? fill.text(v) : snap.status === 'online' ? '–' : snap.status === 'offline' ? 'Offline' : `${snap.status[0].toUpperCase()}${snap.status.slice(1)}…`;
+    valEl.textContent = v != null ? fill.text(v) : snap.status === 'online' ? '–' : snap.status === 'offline' ? 'Offline' : isIdle(snap) ? 'Not connected' : `${snap.status[0].toUpperCase()}${snap.status.slice(1)}…`;
     el.classList.toggle('nodata', v == null);
     el.classList.toggle('offline', snap.status === 'offline');
     el.classList.toggle('is-loading', isLoading(snap));
@@ -598,6 +630,7 @@ const OV_FILTERS = {
   all: () => true,
   online: (s) => s?.status === 'online',
   offline: (s) => s?.status === 'offline',
+  idle: (s) => s?.status === 'idle',
   issues: (s) => hasProblem(s),
   reboot: (s) => !!s?.maintenance?.rebootRequired,
 };
@@ -653,13 +686,14 @@ function overviewView(root) {
     const total = state.servers.size;
     const online = count('online');
     const offline = count('offline');
+    const idle = count('idle');
     const issues = count('issues');
     const reboot = count('reboot');
     const groups = groupsList().length;
     statsEl.replaceChildren(
       tile('all', 'All servers', total, 'accent', 'server', groups ? `in ${groups} group${groups > 1 ? 's' : ''}` : 'monitored over SSH'),
-      tile('online', 'Online', online, 'good', 'check', total ? `${Math.round((online / total) * 100)}% of servers` : '–'),
-      tile('offline', 'Unreachable', offline, 'critical', 'wifiOff', offline ? 'SSH is not answering' : 'all reachable'),
+      tile('online', 'Online', online, 'good', 'check', idle ? `${idle} not connected` : total ? `${Math.round((online / total) * 100)}% of servers` : '–'),
+      tile('offline', 'Unreachable', offline, 'critical', 'wifiOff', offline ? 'SSH is not answering' : idle ? 'of the connected servers' : 'all reachable'),
       tile('issues', 'Need attention', issues, 'warning', 'alert', issues ? 'alerts, containers or updates' : 'all clear'),
       tile('reboot', 'Reboot required', reboot, 'warning', 'restart', reboot ? 'after updates' : 'none pending'),
     );
@@ -993,6 +1027,7 @@ function detailView(id, root) {
     openMenu(e, moreBtn, [
       { label: 'Edit connection…', icon: 'edit', action: () => openServerForm(cfg(), groupsList(), [...state.servers.values()]) },
       { label: 'Open in new tab', icon: 'forward', action: () => tabs.open(id) },
+      alwaysMonitorItem(id),
       { sep: true },
       { label: status === 'rebooting' ? 'Rebooting…' : 'Reboot server…', icon: 'power', danger: true, disabled: status !== 'online',
         title: status === 'online' ? 'Restart the server (asks first)' : 'Only an online server can be rebooted', action: () => rebootServer(id) },
@@ -1387,7 +1422,7 @@ function detailView(id, root) {
       meta.dataset.sig = sig;
       meta.replaceChildren(...facts.map(([ic, text, tip]) => h('span', { class: 'meta-item', title: tip }, icon(ic), text)));
     }
-    if (refreshing && snap.updatedAt > refreshing.since && snap.updatedAt !== refreshing.seen) {
+    if (refreshing && snap.status !== 'connecting' && snap.updatedAt > refreshing.since && snap.updatedAt !== refreshing.seen) {
       refreshing.seen = snap.updatedAt;
       if (snap.status === 'online' || snap.status === 'rebooting') finishRefresh(true);
       // A reconnect may first end a collection that was stuck on the dead connection; the fresh attempt follows it.
@@ -1539,7 +1574,7 @@ document.addEventListener('visibilitychange', () => {
   call('SetVisible', !document.hidden);
   if (!document.hidden) tabs?.flushActive();
 });
-// This computer lost or regained its network: say so, and reconnect every server as soon as it is back
+// This computer lost or regained its network: say so, and reconnect the monitored servers as soon as it is back
 // (instead of each one waiting for its next retry on a connection that died meanwhile).
 window.addEventListener('offline', () => toast('This computer is offline — servers reconnect automatically when the network is back', true));
 window.addEventListener('online', () => {

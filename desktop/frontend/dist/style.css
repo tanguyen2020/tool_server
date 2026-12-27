@@ -2431,3 +2431,9 @@ td { padding: 8px 10px; }
 
 /* Tabular figures everywhere numbers update live, so they don't jitter every 5 seconds. */
 .num, .stat-value, .hm-val, .cell-pct, .core .val { font-variant-numeric: tabular-nums; }
+
+/* Servers the app is not connected to (they connect when opened) */
+.card.idle, .srv-row.idle { opacity: 0.72; }
+.card.idle:hover, .card.idle:focus-visible, .srv-row.idle:hover, .srv-row.idle:focus-visible { opacity: 1; }
+.watch-mark { display: inline-flex; margin-left: 6px; color: var(--muted); vertical-align: -2px; }
+.watch-mark svg { width: 14px; height: 14px; }
